@@ -37,7 +37,12 @@ export interface SubtitleSyncDialogProps {
     subtitleReader: SubtitleReader;
     detectedTracks?: readonly VideoDataSubtitleTrack[];
     onFetchDetectedTrackCues?: (track: VideoDataSubtitleTrack) => Promise<TimingCue[]>;
-    onApplyAlignment: (track: number, segments: readonly AlignmentSegment[]) => void;
+    onApplyAlignment: (
+        track: number,
+        segments: readonly AlignmentSegment[],
+        mode?: AlignmentMode,
+        referenceCues?: readonly TimingCue[]
+    ) => void;
     onUndoAlignment: (track: number, previousTimings: readonly TrackCueTimingSnapshot[]) => void;
     onClose: () => void;
 }
@@ -89,6 +94,7 @@ const SubtitleSyncDialog = ({
     const [mode, setMode] = useState<AlignmentMode>('auto');
     const [file, setFile] = useState<File>();
     const [result, setResult] = useState<SubtitleAlignmentResult>();
+    const [detectedReferenceCues, setDetectedReferenceCues] = useState<TimingCue[]>();
     const [previousTimings, setPreviousTimings] = useState<TrackCueTimingSnapshot[]>();
     const [error, setError] = useState(false);
     const [loading, setLoading] = useState(false);
@@ -105,6 +111,7 @@ const SubtitleSyncDialog = ({
 
     const resetDetection = () => {
         setResult(undefined);
+        setDetectedReferenceCues(undefined);
         setError(false);
     };
 
@@ -144,7 +151,10 @@ const SubtitleSyncDialog = ({
         try {
             const primaryCues: TimingCue[] = subtitles
                 .filter((s) => s.track === primaryTrack)
-                .map((s) => ({ start: s.originalStart, end: s.originalEnd }));
+                .map((s) => ({
+                    start: s.unalignedStart ?? s.originalStart,
+                    end: s.unalignedEnd ?? s.originalEnd,
+                }));
 
             let referenceCues: TimingCue[] = [];
             if (reference === UPLOAD) {
@@ -166,6 +176,7 @@ const SubtitleSyncDialog = ({
                 referenceCues = await onFetchDetectedTrackCues(detectedTrack);
             }
 
+            setDetectedReferenceCues(referenceCues);
             setResult(alignSubtitles(primaryCues, referenceCues, { mode }));
         } catch {
             setError(true);
@@ -186,7 +197,7 @@ const SubtitleSyncDialog = ({
                 originalEnd: s.originalEnd,
             }));
         setPreviousTimings(snapshot);
-        onApplyAlignment(primaryTrack, result.segments);
+        onApplyAlignment(primaryTrack, result.segments, mode, detectedReferenceCues);
     };
 
     const handleUndo = () => {

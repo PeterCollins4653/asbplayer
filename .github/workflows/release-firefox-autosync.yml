@@ -1,4 +1,4 @@
-name: Build & Sign Firefox Auto-Sync Release
+name: Build & Release Auto-Sync Extension (Firefox + Chrome)
 
 on:
     workflow_dispatch:
@@ -9,7 +9,7 @@ on:
                 type: string
                 default: ''
             version_override:
-                description: 'Optional manifest version override for AMO re-signing (e.g. 1.25.0.1)'
+                description: 'Optional manifest version override for AMO re-signing (e.g. 1.25.2)'
                 required: false
                 type: string
                 default: ''
@@ -50,9 +50,13 @@ jobs:
             - name: Build Firefox extension and source archive
               run: pnpm --filter @project/extension exec wxt zip -b firefox --sources
 
+            - name: Build Chrome extension
+              run: pnpm --filter @project/extension exec wxt zip -b chrome
+
             - name: Read release metadata
               id: meta
               run: |
+                  set -euo pipefail
                   VERSION=$(jq -r '.version' project.json)
                   TAG="${{ inputs.release_tag }}"
                   if [ -z "$TAG" ]; then
@@ -62,9 +66,13 @@ jobs:
                       TAG="v${VERSION}-autosync"
                     fi
                   fi
+                  CHROME_RAW="extension/.output/asbplayer-extension-chrome-${VERSION}.zip"
+                  CHROME_NAMED="extension/.output/asbplayer-autosync-chrome-${VERSION}.zip"
+                  cp "$CHROME_RAW" "$CHROME_NAMED"
                   echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
                   echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-                  echo "zip_file=extension/.output/asbplayer-extension-firefox-${VERSION}.zip" >> "$GITHUB_OUTPUT"
+                  echo "firefox_zip=extension/.output/asbplayer-extension-firefox-${VERSION}.zip" >> "$GITHUB_OUTPUT"
+                  echo "chrome_zip=${CHROME_NAMED}" >> "$GITHUB_OUTPUT"
                   echo "sources_file=extension/.output/asbplayer-${VERSION}-sources.zip" >> "$GITHUB_OUTPUT"
 
             - name: Sign Firefox extension via Mozilla AMO (Unlisted)
@@ -73,6 +81,7 @@ jobs:
               env:
                   AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
                   AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+                  VERSION: ${{ steps.meta.outputs.version }}
               run: |
                   set -euo pipefail
                   if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
@@ -89,8 +98,10 @@ jobs:
                     --artifacts-dir=.output/signed \
                     --api-key="$AMO_JWT_ISSUER" \
                     --api-secret="$AMO_JWT_SECRET"
-                  XPI_PATH=$(ls -1 .output/signed/*.xpi | head -n 1)
-                  echo "xpi_file=extension/${XPI_PATH}" >> "$GITHUB_OUTPUT"
+                  RAW_XPI=$(ls -1 .output/signed/*.xpi | head -n 1)
+                  NAMED_XPI=".output/signed/asbplayer-autosync-firefox-${VERSION}.xpi"
+                  mv "$RAW_XPI" "$NAMED_XPI"
+                  echo "xpi_file=extension/${NAMED_XPI}" >> "$GITHUB_OUTPUT"
                   echo "signed=true" >> "$GITHUB_OUTPUT"
 
             - name: Publish GitHub Release
@@ -98,33 +109,38 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
                   TAG: ${{ steps.meta.outputs.tag }}
                   VERSION: ${{ steps.meta.outputs.version }}
-                  ZIP_FILE: ${{ steps.meta.outputs.zip_file }}
+                  FIREFOX_ZIP: ${{ steps.meta.outputs.firefox_zip }}
+                  CHROME_ZIP: ${{ steps.meta.outputs.chrome_zip }}
                   SOURCES_FILE: ${{ steps.meta.outputs.sources_file }}
                   XPI_FILE: ${{ steps.sign.outputs.xpi_file }}
                   SIGNED: ${{ steps.sign.outputs.signed }}
               run: |
                   set -euo pipefail
-                  ASSETS=("$ZIP_FILE" "$SOURCES_FILE")
+                  ASSETS=("$CHROME_ZIP" "$FIREFOX_ZIP" "$SOURCES_FILE")
                   if [ "$SIGNED" = "true" ] && [ -n "$XPI_FILE" ]; then
                     ASSETS=("$XPI_FILE" "${ASSETS[@]}")
                     NOTES=$(cat <<EOF
-                  ## asbplayer (Auto-Sync) v${VERSION} for Firefox
+                  ## asbplayer (Auto-Sync) v${VERSION} — Firefox & Chrome
 
-                  ### Install in Firefox
-                  Download the signed **\`.xpi\`** file below in Firefox (or drag and drop it onto a Firefox window) and click **Add**.
+                  ### Install in Firefox (Signed \`.xpi\`)
+                  Click **\`asbplayer-autosync-firefox-${VERSION}.xpi\`** below in Firefox (or drag and drop it onto a Firefox window) and click **Add**.
+
+                  ### Install in Chrome / Chromium
+                  1. Download and unzip **\`asbplayer-autosync-chrome-${VERSION}.zip\`**.
+                  2. Open \`chrome://extensions\`, enable **Developer mode**, click **Load unpacked**, and select the extracted folder.
 
                   ### Features included in this fork
                   - Language-agnostic reference subtitle auto-sync (constant offset + automatic mid-episode cut/split alignment, 20ms precision, ±5 min range)
                   - Built directly into the **Subtitle Track Selector** using tracks found via **Generic Subtitle Detection**
-                  - **Side Panel** Sync to Reference button with preview, confidence score, and one-click Undo
+                  - **On-video overlay bar buttons** for one-click **Re-sync** (resets manual offset to 0) and **3-way Mode Toggle** (\`Auto: offset + cuts\` ↔ \`Constant offset\` ↔ \`Off: original timing\`)
+                  - **Side Panel** Sync to Reference dialog with preview, confidence score, and one-click Undo
                   EOF
                   )
                   else
                     NOTES=$(cat <<EOF
-                  ## asbplayer (Auto-Sync) v${VERSION} for Firefox (Unsigned Build)
+                  ## asbplayer (Auto-Sync) v${VERSION} — Firefox (Unsigned) & Chrome
 
-                  > **Note:** \`AMO_JWT_ISSUER\` and \`AMO_JWT_SECRET\` repository secrets are not configured yet, so no signed \`.xpi\` was produced for this run.
-                  > Add those two secrets from https://addons.mozilla.org/developers/addon/api/key/ in **Settings → Secrets and variables → Actions** and re-run this workflow to publish a signed \`.xpi\` automatically.
+                  > **Note:** \`AMO_JWT_ISSUER\` and \`AMO_JWT_SECRET\` repository secrets are not configured, so no signed Firefox \`.xpi\` was produced for this run.
                   EOF
                   )
                   fi

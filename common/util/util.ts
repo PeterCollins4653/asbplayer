@@ -1088,6 +1088,8 @@ const subtitleModelComparators: FieldComparators<SubtitleModel> = {
     end: (a, b) => a === b,
     originalStart: (a, b) => a === b,
     originalEnd: (a, b) => a === b,
+    unalignedStart: (a, b) => a === b,
+    unalignedEnd: (a, b) => a === b,
     displayTime: (a, b) => a === b,
     displayEndTime: (a, b) => a === b,
     track: (a, b) => a === b,

@@ -108,7 +108,7 @@ export default defineConfig({
         const isDev = mode === 'development';
         const title = extTitle(isDev);
         const name =
-            browser === 'firefox'
+            browser === 'firefox' || browser === 'chrome'
                 ? `${title} (Auto-Sync)`
                 : `${title}: Language-learning with subtitles`;
 
@@ -236,15 +236,8 @@ export default defineConfig({
         if (browser === 'chrome') {
             permissions = [...permissions, 'tabCapture', 'activeTab', 'contextMenus', 'sidePanel', 'offscreen'];
 
-            const key = isDev
-                ? {}
-                : {
-                      key: project.extension.chrome.key,
-                  };
-
             manifest = {
                 ...manifest,
-                ...key,
                 minimum_chrome_version: project.extension.chrome.minimumVersion,
                 commands,
             };

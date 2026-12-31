@@ -5,6 +5,7 @@ import type {
     ControlType,
     CopySubtitleMessage,
     CurrentTimeToVideoMessage,
+    CycleSubtitleSyncModeMessage,
     HiddenMessage,
     LoadSubtitlesMessage,
     MobileOverlayToVideoCommand,
@@ -14,6 +15,7 @@ import type {
     PlaybackRateToVideoMessage,
     PlayMode,
     PlayModeMessage,
+    ResyncSubtitlesMessage,
     ToggleSubtitlesMessage,
 } from '@project/common';
 import ThemeProvider from '@mui/material/styles/ThemeProvider';
@@ -197,6 +199,36 @@ const MobileVideoOverlayUi = () => {
         send(command);
     }, [location]);
 
+    const handleResyncSubtitles = useCallback(() => {
+        if (!location) {
+            return;
+        }
+
+        const command: MobileOverlayToVideoCommand<ResyncSubtitlesMessage> = {
+            sender: 'asbplayer-mobile-overlay-to-video',
+            message: {
+                command: 'resync-subtitles',
+            },
+            src: location.src,
+        };
+        send(command);
+    }, [location]);
+
+    const handleCycleSubtitleSyncMode = useCallback(() => {
+        if (!location) {
+            return;
+        }
+
+        const command: MobileOverlayToVideoCommand<CycleSubtitleSyncModeMessage> = {
+            sender: 'asbplayer-mobile-overlay-to-video',
+            message: {
+                command: 'cycle-subtitle-sync-mode',
+            },
+            src: location.src,
+        };
+        send(command);
+    }, [location]);
+
     useEffect(() => {
         const scrollListener = () => {
             if (!location) {
@@ -275,6 +307,8 @@ const MobileVideoOverlayUi = () => {
                     onRecipeSelected={(activeRecipeId) => onSettingsChanged({ activeRecipeId })}
                     onPlayModeSelected={handlePlayModeSelected}
                     onToggleSubtitles={handleToggleSubtitles}
+                    onResyncSubtitles={handleResyncSubtitles}
+                    onCycleSubtitleSyncMode={handleCycleSubtitleSyncMode}
                     onPlayModeSelectorOpened={handlePlayModeSelectorOpened}
                     onPlayModeSelectorClosed={handlePlayModeSelectorClosed}
                 />

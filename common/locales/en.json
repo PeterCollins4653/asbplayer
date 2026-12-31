@@ -910,6 +910,16 @@
         "applied": "Applied offset: {{offset}}",
         "appliedSplits": "Applied {{count}}-segment alignment",
         "toastOffset": "Synced: {{offset}} ({{percent}}% match)",
-        "toastSplit": "Synced {{count}} segments ({{first}} → {{last}}, {{percent}}% match)"
+        "toastSplit": "Synced {{count}} segments ({{first}} → {{last}}, {{percent}}% match)",
+        "overlayResyncTooltip": "Re-sync subtitles & reset manual offset",
+        "overlayModeAutoTooltip": "Sync mode: Auto (offset + cuts) — click for Constant offset",
+        "overlayModeConstantTooltip": "Sync mode: Constant offset — click to turn Off",
+        "overlayModeNoneTooltip": "Sync mode: Off (original timing) — click for Auto (offset + cuts)",
+        "modeShortAuto": "Auto",
+        "modeShortConstant": "Constant",
+        "toastModeNone": "Sync mode: Off (original timing)",
+        "toastResyncOff": "Offset reset to 0 (sync off)",
+        "toastModeOffset": "Synced ({{mode}}): {{offset}} ({{percent}}% match)",
+        "toastModeSplit": "Synced ({{mode}}): {{count}} segments ({{first}} → {{last}}, {{percent}}% match)"
     }
 }

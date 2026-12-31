@@ -1,4 +1,5 @@
 export type AlignmentMode = 'auto' | 'constant';
+export type SubtitleSyncOverlayMode = AlignmentMode | 'none';
 
 export interface TimingCue {
     readonly start: number;

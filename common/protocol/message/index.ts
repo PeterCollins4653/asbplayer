@@ -692,12 +692,22 @@ export interface AlignTrackSubtitlesToVideoMessage extends Message {
     readonly command: 'align-track-subtitles';
     readonly track: number;
     readonly segments: readonly AlignmentSegment[];
+    readonly mode?: AlignmentMode;
+    readonly referenceCues?: readonly TimingCue[];
 }
 
 export interface RestoreTrackTimingsToVideoMessage extends Message {
     readonly command: 'restore-track-timings';
     readonly track: number;
     readonly timings: readonly TrackCueTimingSnapshot[];
+}
+
+export interface ResyncSubtitlesMessage extends Message {
+    readonly command: 'resync-subtitles';
+}
+
+export interface CycleSubtitleSyncModeMessage extends Message {
+    readonly command: 'cycle-subtitle-sync-mode';
 }
 
 export interface VideoDataUiBridgeOpenFileMessage extends Message {

@@ -168,6 +168,10 @@ export class MobileVideoOverlayController {
                 this._doHide();
             } else if (message.message.command === 'playback-mode-selector-closed') {
                 this._playModeSelectorClosed();
+            } else if (message.message.command === 'resync-subtitles') {
+                this._context.resyncSubtitles();
+            } else if (message.message.command === 'cycle-subtitle-sync-mode') {
+                this._context.cycleSubtitleSyncMode();
             }
         };
         browser.runtime.onMessage.addListener(this._messageListener);
@@ -230,6 +234,7 @@ export class MobileVideoOverlayController {
             playModes: Array.from(this._playModes),
             overlayInstanceId: this._overlayInstanceId,
             themeType,
+            subtitleSyncMode: this._context.subtitleSyncMode,
         };
         return model;
     }
@@ -240,6 +245,13 @@ export class MobileVideoOverlayController {
         }
 
         this._show();
+    }
+
+    refreshFrameSize() {
+        if (this._showing) {
+            this._doShow();
+        }
+        void this.updateModel();
     }
 
     private _playModeSelectorClosed() {
@@ -303,7 +315,8 @@ export class MobileVideoOverlayController {
         const smallScreen = videoRect.height < smallScreenVideoHeightThreshold;
         const height = smallScreen ? 64 : 108;
         const tooltips = !smallScreen;
-        const width = Math.min(window.innerWidth, 410);
+        const maxWidth = this._context.subtitleSyncMode !== undefined ? 500 : 410;
+        const width = Math.min(window.innerWidth, maxWidth);
         const src = encodeURIComponent(this._context.registeredVideoSrc);
 
         return { width, height, anchor, src, tooltips };

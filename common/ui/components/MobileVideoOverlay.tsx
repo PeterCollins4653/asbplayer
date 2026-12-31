@@ -10,12 +10,16 @@ import ListItemText from '@mui/material/ListItemText';
 import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import ContentCutIcon from '@mui/icons-material/ContentCut';
 import LabelOutlinedIcon from '@mui/icons-material/LabelOutlined';
+import LinearScaleIcon from '@mui/icons-material/LinearScale';
 import NoteAddIcon from '@mui/icons-material/NoteAdd';
 import NavigateBeforeIcon from '@mui/icons-material/NavigateBefore';
 import NavigateNextIcon from '@mui/icons-material/NavigateNext';
 import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
 import PhotoCameraIcon from '@mui/icons-material/PhotoCamera';
+import SyncIcon from '@mui/icons-material/Sync';
+import SyncDisabledIcon from '@mui/icons-material/SyncDisabled';
 import { ControlType, PostMineAction } from '@project/common/model';
 import type { MobileOverlayModel, PlayMode } from '@project/common';
 import { ASB_TOKEN_ACTION_ATTRIBUTE } from '@project/common/annotations/dom-annotations';
@@ -126,6 +130,8 @@ interface Props {
     onPlayModeSelected: (playMode: PlayMode) => void;
     onSeek: (timestamp: number) => void;
     onToggleSubtitles: () => void;
+    onResyncSubtitles?: () => void;
+    onCycleSubtitleSyncMode?: () => void;
     subtitleTracks?: readonly MobileSubtitleTrackItem[];
     onToggleSubtitleTrack?: (track: number) => void;
     selectedToken?: TouchSelectedToken | null;
@@ -161,6 +167,8 @@ const MobileVideoOverlay = React.forwardRef<HTMLDivElement, Props>(function Mobi
         onPlayModeSelected,
         onSeek,
         onToggleSubtitles,
+        onResyncSubtitles,
+        onCycleSubtitleSyncMode,
         subtitleTracks,
         onToggleSubtitleTrack,
         selectedToken,
@@ -734,6 +742,57 @@ const MobileVideoOverlay = React.forwardRef<HTMLDivElement, Props>(function Mobi
                                 </span>
                             </Tooltip>
                         </Grid>
+                        {!model.emptySubtitleTrack &&
+                            model.subtitleSyncMode !== undefined &&
+                            onResyncSubtitles &&
+                            onCycleSubtitleSyncMode && (
+                                <>
+                                    <Grid item>
+                                        <Tooltip
+                                            {...defaultTooltipProps}
+                                            title={t('subtitleSync.overlayResyncTooltip')}
+                                        >
+                                            <span>
+                                                <IconButton
+                                                    aria-label={t('subtitleSync.overlayResyncTooltip')}
+                                                    onClick={onResyncSubtitles}
+                                                >
+                                                    <SyncIcon className={classes.button} />
+                                                </IconButton>
+                                            </span>
+                                        </Tooltip>
+                                    </Grid>
+                                    <Grid item>
+                                        <Tooltip
+                                            {...defaultTooltipProps}
+                                            title={
+                                                model.subtitleSyncMode === 'auto'
+                                                    ? t('subtitleSync.overlayModeAutoTooltip')
+                                                    : model.subtitleSyncMode === 'constant'
+                                                      ? t('subtitleSync.overlayModeConstantTooltip')
+                                                      : t('subtitleSync.overlayModeNoneTooltip')
+                                            }
+                                        >
+                                            <span>
+                                                <IconButton
+                                                    aria-label={t('subtitleSync.mode')}
+                                                    onClick={onCycleSubtitleSyncMode}
+                                                >
+                                                    {model.subtitleSyncMode === 'auto' && (
+                                                        <ContentCutIcon className={classes.button} />
+                                                    )}
+                                                    {model.subtitleSyncMode === 'constant' && (
+                                                        <LinearScaleIcon className={classes.button} />
+                                                    )}
+                                                    {model.subtitleSyncMode === 'none' && (
+                                                        <SyncDisabledIcon className={classes.inactiveButton} />
+                                                    )}
+                                                </IconButton>
+                                            </span>
+                                        </Tooltip>
+                                    </Grid>
+                                </>
+                            )}
                     </>
                 )}
                 {hasTokenMenu && selectedToken && onMarkTokenStatus && onToggleTokenIgnored && (

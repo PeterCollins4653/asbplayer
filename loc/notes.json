@@ -824,7 +824,17 @@
         "subtitleSync.applied": "Success message after applying a constant offset.",
         "subtitleSync.appliedSplits": "Success message after applying a multi-segment alignment.",
         "subtitleSync.toastOffset": "On-video notification after auto-syncing with a constant offset.",
-        "subtitleSync.toastSplit": "On-video notification after auto-syncing with multiple detected segments."
+        "subtitleSync.toastSplit": "On-video notification after auto-syncing with multiple detected segments.",
+        "subtitleSync.overlayResyncTooltip": "Tooltip for the on-video overlay button that re-syncs subtitles and resets manual offset to 0.",
+        "subtitleSync.overlayModeAutoTooltip": "Tooltip when the on-video sync mode button is currently in Auto (offset + cuts) mode.",
+        "subtitleSync.overlayModeConstantTooltip": "Tooltip when the on-video sync mode button is currently in Constant offset only mode.",
+        "subtitleSync.overlayModeNoneTooltip": "Tooltip when the on-video sync mode button is currently Off (original timing).",
+        "subtitleSync.modeShortAuto": "Short label for Auto (offset + cuts) mode in on-video notifications.",
+        "subtitleSync.modeShortConstant": "Short label for Constant offset mode in on-video notifications.",
+        "subtitleSync.toastModeNone": "On-video notification when sync mode is switched to Off and original timing is restored.",
+        "subtitleSync.toastResyncOff": "On-video notification when manual offset is reset to 0 while sync mode is Off.",
+        "subtitleSync.toastModeOffset": "On-video notification showing constant offset alignment result with mode label.",
+        "subtitleSync.toastModeSplit": "On-video notification showing multi-segment alignment result with mode label."
     },
     "extension": {
         "extensionDescription.message": "Description displayed for extension in browser's extension manager.",
