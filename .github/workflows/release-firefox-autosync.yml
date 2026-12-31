@@ -45,7 +45,7 @@ jobs:
                   '
 
             - name: Run alignment tests
-              run: pnpm --filter @project/common exec vitest run subtitle-sync/align.test.ts ui/components/SubtitleSyncDialog.test.tsx
+              run: pnpm --filter @project/common exec vitest run subtitle-sync/align.test.ts subtitle-sync/audio-vad.test.ts ui/components/SubtitleSyncDialog.test.tsx
 
             - name: Build Firefox extension and source archive
               run: pnpm --filter @project/extension exec wxt zip -b firefox --sources
@@ -131,9 +131,10 @@ jobs:
 
                   ### Features included in this fork
                   - Language-agnostic reference subtitle auto-sync (constant offset + automatic mid-episode cut/split alignment, 20ms precision, ±5 min range)
-                  - Built directly into the **Subtitle Track Selector** using tracks found via **Generic Subtitle Detection**
-                  - **On-video overlay bar buttons** for one-click **Re-sync** (resets manual offset to 0) and **3-way Mode Toggle** (\`Auto: offset + cuts\` ↔ \`Constant offset\` ↔ \`Off: original timing\`)
-                  - **Side Panel** Sync to Reference dialog with preview, confidence score, and one-click Undo
+                  - **Zero-bloat Audio Fallback Sync** (Speech-Band + Syllabic Modulation VAD) for videos without reference subtitles — listens passively while watching, skips silent intros automatically, and lets you swap cleanly between Subtitle Sync and Audio Sync anytime
+                  - Built directly into the **Subtitle Track Selector** using tracks found via **Generic Subtitle Detection** (or Video audio fallback)
+                  - **On-video overlay bar controls** for one-click **Re-sync** (resets manual offset to 0) and **Mode Toggle** (\`Auto: offset + cuts\` ↔ \`Constant offset\` ↔ \`Off\`, or Audio Sync fallback controls)
+                  - **Side Panel** Sync to Reference dialog with live active-method status, preview, confidence score, method swapping, and one-click Undo
                   EOF
                   )
                   else

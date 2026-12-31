@@ -91,6 +91,7 @@ import RequestSubtitlesHandler from '@/handlers/asbplayerv2/request-subtitles-ha
 import RequestCurrentSubtitleHandler from '@/handlers/asbplayerv2/request-current-subtitle-handler';
 import RequestDetectedSubtitleTracksHandler from '@/handlers/asbplayerv2/request-detected-subtitle-tracks-handler';
 import FetchDetectedSubtitleTrackCuesHandler from '@/handlers/asbplayerv2/fetch-detected-subtitle-track-cues-handler';
+import RequestSubtitleSyncStatusHandler from '@/handlers/asbplayerv2/request-subtitle-sync-status-handler';
 import MobileOverlayForwarderHandler from '@/handlers/mobile-overlay/mobile-overlay-forwarder-handler';
 import RequestCopyHistoryHandler from '@/handlers/asbplayerv2/request-copy-history-handler';
 import DeleteCopyHistoryHandler from '@/handlers/asbplayerv2/delete-copy-history-handler';
@@ -241,6 +242,7 @@ export default defineBackground(() => {
         new RequestCurrentSubtitleHandler(),
         new RequestDetectedSubtitleTracksHandler(),
         new FetchDetectedSubtitleTrackCuesHandler(),
+        new RequestSubtitleSyncStatusHandler(),
         new SaveTokenLocalHandler(),
         new RequestCopyHistoryHandler(copyHistoryRepository),
         new SaveCopyHistoryHandler(copyHistoryRepository),

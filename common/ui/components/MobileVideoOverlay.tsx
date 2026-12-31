@@ -11,6 +11,7 @@ import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import ContentCutIcon from '@mui/icons-material/ContentCut';
+import GraphicEqIcon from '@mui/icons-material/GraphicEq';
 import LabelOutlinedIcon from '@mui/icons-material/LabelOutlined';
 import LinearScaleIcon from '@mui/icons-material/LinearScale';
 import NoteAddIcon from '@mui/icons-material/NoteAdd';
@@ -54,6 +55,9 @@ const useStyles = makeStyles<Theme, StyleProps>(() => ({
     },
     recordingButton: {
         color: 'red',
+    },
+    listeningButton: {
+        color: '#ff1f62',
     },
     container: {
         display: 'inline-flex',
@@ -132,6 +136,7 @@ interface Props {
     onToggleSubtitles: () => void;
     onResyncSubtitles?: () => void;
     onCycleSubtitleSyncMode?: () => void;
+    onToggleAudioSync?: () => void;
     subtitleTracks?: readonly MobileSubtitleTrackItem[];
     onToggleSubtitleTrack?: (track: number) => void;
     selectedToken?: TouchSelectedToken | null;
@@ -169,6 +174,7 @@ const MobileVideoOverlay = React.forwardRef<HTMLDivElement, Props>(function Mobi
         onToggleSubtitles,
         onResyncSubtitles,
         onCycleSubtitleSyncMode,
+        onToggleAudioSync,
         subtitleTracks,
         onToggleSubtitleTrack,
         selectedToken,
@@ -743,6 +749,8 @@ const MobileVideoOverlay = React.forwardRef<HTMLDivElement, Props>(function Mobi
                             </Tooltip>
                         </Grid>
                         {!model.emptySubtitleTrack &&
+                            model.subtitleSyncSource === 'subtitle' &&
+                            !model.audioSyncListening &&
                             model.subtitleSyncMode !== undefined &&
                             onResyncSubtitles &&
                             onCycleSubtitleSyncMode && (
@@ -792,6 +800,85 @@ const MobileVideoOverlay = React.forwardRef<HTMLDivElement, Props>(function Mobi
                                         </Tooltip>
                                     </Grid>
                                 </>
+                            )}
+                        {!model.emptySubtitleTrack &&
+                            (model.audioSyncListening || model.subtitleSyncSource === 'audio') &&
+                            onToggleAudioSync && (
+                                <>
+                                    <Grid item>
+                                        <Tooltip
+                                            {...defaultTooltipProps}
+                                            title={
+                                                model.audioSyncListening
+                                                    ? t('subtitleSync.overlayAudioSyncStopTooltip')
+                                                    : t('subtitleSync.overlayAudioResyncTooltip')
+                                            }
+                                        >
+                                            <span>
+                                                <IconButton
+                                                    aria-label={
+                                                        model.audioSyncListening
+                                                            ? t('subtitleSync.overlayAudioSyncStopTooltip')
+                                                            : t('subtitleSync.overlayAudioResyncTooltip')
+                                                    }
+                                                    onClick={onToggleAudioSync}
+                                                >
+                                                    <GraphicEqIcon
+                                                        className={
+                                                            model.audioSyncListening
+                                                                ? classes.listeningButton
+                                                                : classes.button
+                                                        }
+                                                    />
+                                                </IconButton>
+                                            </span>
+                                        </Tooltip>
+                                    </Grid>
+                                    {!model.audioSyncListening &&
+                                        model.subtitleSyncMode !== undefined &&
+                                        onCycleSubtitleSyncMode && (
+                                            <Grid item>
+                                                <Tooltip
+                                                    {...defaultTooltipProps}
+                                                    title={
+                                                        model.subtitleSyncMode === 'none'
+                                                            ? t('subtitleSync.overlayAudioModeNoneTooltip')
+                                                            : t('subtitleSync.overlayAudioModeConstantTooltip')
+                                                    }
+                                                >
+                                                    <span>
+                                                        <IconButton
+                                                            aria-label={t('subtitleSync.mode')}
+                                                            onClick={onCycleSubtitleSyncMode}
+                                                        >
+                                                            {model.subtitleSyncMode === 'none' ? (
+                                                                <SyncDisabledIcon className={classes.inactiveButton} />
+                                                            ) : (
+                                                                <LinearScaleIcon className={classes.button} />
+                                                            )}
+                                                        </IconButton>
+                                                    </span>
+                                                </Tooltip>
+                                            </Grid>
+                                        )}
+                                </>
+                            )}
+                        {!model.emptySubtitleTrack &&
+                            !model.audioSyncListening &&
+                            model.subtitleSyncSource === undefined &&
+                            onToggleAudioSync && (
+                                <Grid item>
+                                    <Tooltip {...defaultTooltipProps} title={t('subtitleSync.overlayAudioSyncTooltip')}>
+                                        <span>
+                                            <IconButton
+                                                aria-label={t('subtitleSync.overlayAudioSyncTooltip')}
+                                                onClick={onToggleAudioSync}
+                                            >
+                                                <GraphicEqIcon className={classes.button} />
+                                            </IconButton>
+                                        </span>
+                                    </Tooltip>
+                                </Grid>
                             )}
                     </>
                 )}

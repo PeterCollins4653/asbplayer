@@ -9,13 +9,15 @@ import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
+import Divider from '@mui/material/Divider';
 import MenuItem from '@mui/material/MenuItem';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
+import GraphicEqIcon from '@mui/icons-material/GraphicEq';
 import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
 import type { SubtitleModel, VideoDataSubtitleTrack } from '@project/common/model';
-import type { TrackCueTimingSnapshot } from '@project/common/protocol/message';
+import type { SubtitleSyncStatusResponse, TrackCueTimingSnapshot } from '@project/common/protocol/message';
 import { alignSubtitles } from '@project/common/subtitle-sync';
 import type {
     AlignmentMode,
@@ -27,6 +29,7 @@ import type { SubtitleReader } from '@project/common/subtitle-reader';
 import { formatAsSignedMs, timeDurationDisplay } from '@project/common/util';
 
 const UPLOAD = 'upload';
+const AUDIO_REF = 'audio';
 const TRACK_PREFIX = 'track:';
 const DETECTED_PREFIX = 'detected:';
 const LOW_CONFIDENCE = 0.45;
@@ -36,14 +39,17 @@ export interface SubtitleSyncDialogProps {
     subtitleFileNames: readonly string[];
     subtitleReader: SubtitleReader;
     detectedTracks?: readonly VideoDataSubtitleTrack[];
+    syncStatus?: SubtitleSyncStatusResponse;
     onFetchDetectedTrackCues?: (track: VideoDataSubtitleTrack) => Promise<TimingCue[]>;
     onApplyAlignment: (
         track: number,
         segments: readonly AlignmentSegment[],
         mode?: AlignmentMode,
-        referenceCues?: readonly TimingCue[]
+        referenceCues?: readonly TimingCue[],
+        referenceLabel?: string
     ) => void;
     onUndoAlignment: (track: number, previousTimings: readonly TrackCueTimingSnapshot[]) => void;
+    onToggleAudioSync?: (track: number) => void;
     onClose: () => void;
 }
 
@@ -62,9 +68,11 @@ const SubtitleSyncDialog = ({
     subtitleFileNames,
     subtitleReader,
     detectedTracks = [],
+    syncStatus,
     onFetchDetectedTrackCues,
     onApplyAlignment,
     onUndoAlignment,
+    onToggleAudioSync,
     onClose,
 }: SubtitleSyncDialogProps) => {
     const { t } = useTranslation();
@@ -95,6 +103,7 @@ const SubtitleSyncDialog = ({
     const [file, setFile] = useState<File>();
     const [result, setResult] = useState<SubtitleAlignmentResult>();
     const [detectedReferenceCues, setDetectedReferenceCues] = useState<TimingCue[]>();
+    const [detectedReferenceLabel, setDetectedReferenceLabel] = useState<string>();
     const [previousTimings, setPreviousTimings] = useState<TrackCueTimingSnapshot[]>();
     const [error, setError] = useState(false);
     const [loading, setLoading] = useState(false);
@@ -106,12 +115,14 @@ const SubtitleSyncDialog = ({
     }, [usableDetectedTracks, onFetchDetectedTrackCues]);
 
     const applied = previousTimings !== undefined;
+    const isAudioRef = reference === AUDIO_REF;
     const detected = result !== undefined && result.confidence > 0 && result.segments.length > 0;
-    const canDetect = reference !== UPLOAD || file !== undefined;
+    const canDetect = !isAudioRef && (reference !== UPLOAD || file !== undefined);
 
     const resetDetection = () => {
         setResult(undefined);
         setDetectedReferenceCues(undefined);
+        setDetectedReferenceLabel(undefined);
         setError(false);
     };
 
@@ -157,12 +168,15 @@ const SubtitleSyncDialog = ({
                 }));
 
             let referenceCues: TimingCue[] = [];
+            let referenceLabel: string | undefined;
             if (reference === UPLOAD) {
                 if (!file) return;
+                referenceLabel = file.name;
                 const nodes = await subtitleReader.subtitles([{ fileParts: [file] }]);
                 referenceCues = nodes.map((n) => ({ start: n.start, end: n.end }));
             } else if (reference.startsWith(TRACK_PREFIX)) {
                 const refTrackIndex = Number(reference.slice(TRACK_PREFIX.length));
+                referenceLabel = trackLabel(refTrackIndex);
                 referenceCues = subtitles
                     .filter((s) => s.track === refTrackIndex)
                     .map((s) => ({ start: s.originalStart, end: s.originalEnd }));
@@ -173,10 +187,12 @@ const SubtitleSyncDialog = ({
                     setError(true);
                     return;
                 }
+                referenceLabel = detectedTrack.label;
                 referenceCues = await onFetchDetectedTrackCues(detectedTrack);
             }
 
             setDetectedReferenceCues(referenceCues);
+            setDetectedReferenceLabel(referenceLabel);
             setResult(alignSubtitles(primaryCues, referenceCues, { mode }));
         } catch {
             setError(true);
@@ -197,8 +213,33 @@ const SubtitleSyncDialog = ({
                 originalEnd: s.originalEnd,
             }));
         setPreviousTimings(snapshot);
-        onApplyAlignment(primaryTrack, result.segments, mode, detectedReferenceCues);
+        onApplyAlignment(primaryTrack, result.segments, mode, detectedReferenceCues, detectedReferenceLabel);
     };
+
+    const activeStatusText = useMemo(() => {
+        if (!syncStatus) return undefined;
+        if (syncStatus.listening) {
+            return t('subtitleSync.statusListening');
+        }
+        if (syncStatus.source === 'subtitle') {
+            const modeText =
+                syncStatus.mode === 'auto'
+                    ? t('subtitleSync.modeShortAuto')
+                    : syncStatus.mode === 'constant'
+                      ? t('subtitleSync.modeShortConstant')
+                      : t('subtitleSync.modeShortOff');
+            return t('subtitleSync.statusSubtitle', {
+                reference: syncStatus.referenceLabel || t('subtitleSync.reference'),
+                mode: modeText,
+            });
+        }
+        if (syncStatus.source === 'audio') {
+            const modeText =
+                syncStatus.mode === 'none' ? t('subtitleSync.modeShortOff') : t('subtitleSync.modeShortConstant');
+            return t('subtitleSync.statusAudio', { mode: modeText });
+        }
+        return undefined;
+    }, [syncStatus, t]);
 
     const handleUndo = () => {
         if (previousTimings === undefined) return;
@@ -214,6 +255,7 @@ const SubtitleSyncDialog = ({
                     <Typography variant="body2" color="text.secondary">
                         {t('subtitleSync.description')}
                     </Typography>
+                    {activeStatusText && <Alert severity="info">{activeStatusText}</Alert>}
                     {tracks.length > 1 && (
                         <TextField
                             select
@@ -253,6 +295,13 @@ const SubtitleSyncDialog = ({
                                 </MenuItem>
                             ))}
                         <MenuItem value={UPLOAD}>{t('subtitleSync.uploadFile')}</MenuItem>
+                        {onToggleAudioSync && <Divider />}
+                        {onToggleAudioSync && (
+                            <MenuItem value={AUDIO_REF}>
+                                <GraphicEqIcon fontSize="small" sx={{ mr: 1, verticalAlign: 'middle' }} />
+                                {t('subtitleSync.audioReference')}
+                            </MenuItem>
+                        )}
                     </TextField>
                     {reference === UPLOAD && (
                         <Button variant="outlined" component="label" disabled={applied}>
@@ -265,18 +314,22 @@ const SubtitleSyncDialog = ({
                             />
                         </Button>
                     )}
-                    <TextField
-                        select
-                        fullWidth
-                        size="small"
-                        disabled={applied}
-                        label={t('subtitleSync.mode')}
-                        value={mode}
-                        onChange={(e) => handleModeChange(e.target.value)}
-                    >
-                        <MenuItem value="auto">{t('subtitleSync.modeAuto')}</MenuItem>
-                        <MenuItem value="constant">{t('subtitleSync.modeConstant')}</MenuItem>
-                    </TextField>
+                    {isAudioRef ? (
+                        <Alert severity="info">{t('subtitleSync.audioReferenceHint')}</Alert>
+                    ) : (
+                        <TextField
+                            select
+                            fullWidth
+                            size="small"
+                            disabled={applied}
+                            label={t('subtitleSync.mode')}
+                            value={mode}
+                            onChange={(e) => handleModeChange(e.target.value)}
+                        >
+                            <MenuItem value="auto">{t('subtitleSync.modeAuto')}</MenuItem>
+                            <MenuItem value="constant">{t('subtitleSync.modeConstant')}</MenuItem>
+                        </TextField>
+                    )}
                     {loading && <CircularProgress size={24} sx={{ alignSelf: 'center' }} />}
                     {error && <Alert severity="error">{t('subtitleSync.fileError')}</Alert>}
                     {!applied &&
@@ -337,7 +390,18 @@ const SubtitleSyncDialog = ({
             </DialogContent>
             <DialogActions>
                 <Button onClick={onClose}>{t('action.close')}</Button>
-                {applied ? (
+                {isAudioRef && onToggleAudioSync ? (
+                    <Button
+                        variant="contained"
+                        color={syncStatus?.listening ? 'secondary' : 'primary'}
+                        onClick={() => {
+                            onToggleAudioSync(primaryTrack);
+                            onClose();
+                        }}
+                    >
+                        {syncStatus?.listening ? t('subtitleSync.stopAudioSync') : t('subtitleSync.startAudioSync')}
+                    </Button>
+                ) : applied ? (
                     <Button onClick={handleUndo}>{t('subtitleSync.undo')}</Button>
                 ) : (
                     <>

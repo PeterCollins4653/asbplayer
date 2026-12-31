@@ -4,6 +4,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import MovieOutlinedIcon from '@mui/icons-material/MovieOutlined';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import CloudOutlinedIcon from '@mui/icons-material/CloudOutlined';
+import GraphicEqIcon from '@mui/icons-material/GraphicEq';
 import SubtitlesOutlinedIcon from '@mui/icons-material/SubtitlesOutlined';
 import Dialog from '@mui/material/Dialog';
 import Divider from '@mui/material/Divider';
@@ -43,6 +44,7 @@ import { genericSubtitleDisplayLabel } from '@project/common/util/subtitle-langu
 import { AUDIO_EXT_SET, VIDEO_EXT_SET, getExtension } from '@project/common/media-sources';
 
 const downloadedSubtitleIdPattern = /^https?:/;
+const audioSyncReferenceId = '__asbplayer_audio_sync__';
 
 const isFileSubtitle = (subtitle: VideoDataSubtitleTrack) =>
     subtitle.file !== undefined || downloadedSubtitleIdPattern.test(subtitle.id);
@@ -340,8 +342,9 @@ export default function VideoDataSyncDialog({
         [syncReferenceCandidates, syncReferenceTrackId]
     );
 
-    const canShowSubtitleSync =
-        Boolean(showSubtitleSyncOption) && selectedFileTrackSlots.length > 0 && syncReferenceCandidates.length > 0;
+    const audioSyncSelected = syncReferenceTrackId === audioSyncReferenceId;
+
+    const canShowSubtitleSync = Boolean(showSubtitleSyncOption) && selectedFileTrackSlots.length > 0;
 
     useEffect(() => {
         if (open) setGenericSubtitleParserChanged(false);
@@ -395,10 +398,18 @@ export default function VideoDataSyncDialog({
 
     function handleOkButtonClick() {
         const selectedSubtitleTracks: ConfirmedVideoDataSubtitleTrack[] = allSelectedSubtitleTracks();
-        const syncRequest: TrackSyncRequest | undefined =
-            canShowSubtitleSync && selectedSyncReferenceTrack !== undefined
+        const syncRequest: TrackSyncRequest | undefined = !canShowSubtitleSync
+            ? undefined
+            : audioSyncSelected
+              ? {
+                    targetTrackIndex: activeSyncTargetSlot,
+                    source: 'audio',
+                    mode: 'constant',
+                }
+              : selectedSyncReferenceTrack !== undefined
                 ? {
                       targetTrackIndex: activeSyncTargetSlot,
+                      source: 'subtitle',
                       referenceTrack: toConfirmedSubtitleTrack(selectedSyncReferenceTrack),
                       mode: syncMode,
                   }
@@ -808,7 +819,11 @@ export default function VideoDataSyncDialog({
                                             label={t('subtitleSync.syncTrackToReference', {
                                                 trackNumber: activeSyncTargetSlot + 1,
                                             })}
-                                            value={selectedSyncReferenceTrack?.id ?? emptySubtitleSlotId}
+                                            value={
+                                                audioSyncSelected
+                                                    ? audioSyncReferenceId
+                                                    : (selectedSyncReferenceTrack?.id ?? emptySubtitleSlotId)
+                                            }
                                             disabled={isLoading || disabled}
                                             onChange={(e) => setSyncReferenceTrackId(e.target.value)}
                                         >
@@ -827,8 +842,21 @@ export default function VideoDataSyncDialog({
                                                     </MenuItem>
                                                 );
                                             })}
+                                            <Divider />
+                                            <MenuItem value={audioSyncReferenceId}>
+                                                <GraphicEqIcon
+                                                    fontSize="small"
+                                                    sx={{ mr: 1, verticalAlign: 'middle' }}
+                                                />
+                                                {t('subtitleSync.audioReference')}
+                                            </MenuItem>
                                         </TextField>
                                     </Grid>
+                                    {audioSyncSelected && (
+                                        <Grid item>
+                                            <Alert severity="info">{t('subtitleSync.audioReferenceHint')}</Alert>
+                                        </Grid>
+                                    )}
                                     {selectedSyncReferenceTrack !== undefined && (
                                         <Grid item style={{ width: '100%' }}>
                                             <TextField

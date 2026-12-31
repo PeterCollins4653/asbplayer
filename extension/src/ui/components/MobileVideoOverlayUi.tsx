@@ -16,6 +16,7 @@ import type {
     PlayMode,
     PlayModeMessage,
     ResyncSubtitlesMessage,
+    ToggleAudioSyncMessage,
     ToggleSubtitlesMessage,
 } from '@project/common';
 import ThemeProvider from '@mui/material/styles/ThemeProvider';
@@ -229,6 +230,21 @@ const MobileVideoOverlayUi = () => {
         send(command);
     }, [location]);
 
+    const handleToggleAudioSync = useCallback(() => {
+        if (!location) {
+            return;
+        }
+
+        const command: MobileOverlayToVideoCommand<ToggleAudioSyncMessage> = {
+            sender: 'asbplayer-mobile-overlay-to-video',
+            message: {
+                command: 'toggle-audio-sync',
+            },
+            src: location.src,
+        };
+        send(command);
+    }, [location]);
+
     useEffect(() => {
         const scrollListener = () => {
             if (!location) {
@@ -309,6 +325,7 @@ const MobileVideoOverlayUi = () => {
                     onToggleSubtitles={handleToggleSubtitles}
                     onResyncSubtitles={handleResyncSubtitles}
                     onCycleSubtitleSyncMode={handleCycleSubtitleSyncMode}
+                    onToggleAudioSync={handleToggleAudioSync}
                     onPlayModeSelectorOpened={handlePlayModeSelectorOpened}
                     onPlayModeSelectorClosed={handlePlayModeSelectorClosed}
                 />
