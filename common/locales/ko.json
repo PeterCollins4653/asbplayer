@@ -939,6 +939,8 @@
         "modeShortOff": "꺼짐",
         "statusListening": "현재 영상 오디오 감지 중… (언제든 기준 자막으로 전환할 수 있습니다)",
         "statusSubtitle": "현재 동기화: {{reference}} ({{mode}})",
-        "statusAudio": "현재 동기화: 영상 오디오 ({{mode}})"
+        "statusAudio": "현재 동기화: 영상 오디오 ({{mode}})",
+        "audioDownloadingModel": "음성 인식 모델 다운로드 중 (최초 1회)… {{percent}}%",
+        "audioConfirmingSpeech": "대사 인식됨 (\"{{snippet}}\") — 싱크 확인 중…"
     }
 }

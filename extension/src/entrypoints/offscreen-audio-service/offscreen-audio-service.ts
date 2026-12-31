@@ -9,6 +9,10 @@ import type {
     StartRecordingResponse,
     StopRecordingResponse,
     EncodeMp3InServiceWorkerMessage,
+    AsrModelStatusResponse,
+    AsrPrepareModelMessage,
+    AsrTranscribeUtteranceMessage,
+    AsrTranscribeUtteranceResponse,
     VadDisposeSessionMessage,
     VadInferPcmMessage,
     VadInferPcmResponse,
@@ -30,6 +34,7 @@ import { Mp3Encoder } from '@project/common/audio-clip';
 import { base64ToBlob, bufferToBase64 } from '@project/common/util/base64';
 import { mp3WorkerFactory } from '@/services/mp3-worker-factory';
 import { getSileroVadService } from '@/services/silero-vad-service';
+import { getMoonshineAsrService } from '@/services/moonshine-asr-service';
 import { send, errorReply } from '@project/extension/src/services/messaging';
 
 configureExtensionLogProvider();
@@ -398,6 +403,26 @@ window.onload = async () => {
                     const disposeMessage = request.message as VadDisposeSessionMessage;
                     getSileroVadService().disposeSession(disposeMessage.sessionId);
                     sendResponse();
+                    return true;
+                }
+                case 'asr-prepare-model': {
+                    const prepMessage = request.message as AsrPrepareModelMessage;
+                    const status: AsrModelStatusResponse = getMoonshineAsrService().prepareModel(prepMessage.language);
+                    sendResponse(status);
+                    return true;
+                }
+                case 'asr-transcribe-utterance': {
+                    const transcribeMessage = request.message as AsrTranscribeUtteranceMessage;
+                    getMoonshineAsrService()
+                        .transcribeUtterance(transcribeMessage.language, transcribeMessage.pcmInt16Base64)
+                        .then((text) => {
+                            const response: AsrTranscribeUtteranceResponse = { text };
+                            sendResponse(response);
+                        })
+                        .catch((error) => {
+                            asbError('subtitle/asr', 'Offscreen Moonshine ASR transcription failed:', error);
+                            sendResponse(errorReply(error));
+                        });
                     return true;
                 }
             }

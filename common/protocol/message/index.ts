@@ -750,6 +750,27 @@ export interface VadDisposeSessionMessage extends Message {
     readonly sessionId: string;
 }
 
+export interface AsrPrepareModelMessage extends Message {
+    readonly command: 'asr-prepare-model';
+    readonly language: string;
+}
+
+export interface AsrModelStatusResponse {
+    readonly status: 'ready' | 'downloading' | 'unsupported' | 'error';
+    readonly progressPct: number;
+    readonly error?: string;
+}
+
+export interface AsrTranscribeUtteranceMessage extends Message {
+    readonly command: 'asr-transcribe-utterance';
+    readonly language: string;
+    readonly pcmInt16Base64: string;
+}
+
+export interface AsrTranscribeUtteranceResponse {
+    readonly text: string;
+}
+
 export interface VideoDataUiBridgeOpenFileMessage extends Message {
     readonly command: 'openFile';
     readonly subtitles: SerializedSubtitleFile[];

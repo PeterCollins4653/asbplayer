@@ -50,6 +50,10 @@ import type {
     AlignmentMode,
     AlignmentSegment,
     AlignTrackSubtitlesToVideoMessage,
+    AsrModelStatusResponse,
+    AsrPrepareModelMessage,
+    AsrTranscribeUtteranceMessage,
+    AsrTranscribeUtteranceResponse,
     FetchDetectedSubtitleTrackCuesMessage,
     RestoreTrackTimingsToVideoMessage,
     SubtitleSyncOverlayMode,
@@ -284,6 +288,8 @@ export default class Binding {
     private readonly _audioRecorder = new AudioRecorder();
     readonly bulkExportController: BulkExportController;
     private readonly _audioSyncController: AudioSyncController;
+    private _lastAudioDownloadToastPct = -1;
+    private _lastAudioConfirmSnippet = '';
 
     private copyToClipboardOnMine: boolean;
     private alwaysUseSubtitleForSentence: boolean;
@@ -360,6 +366,7 @@ export default class Binding {
                     .map((s) => ({
                         start: s.unalignedStart ?? s.originalStart,
                         end: s.unalignedEnd ?? s.originalEnd,
+                        text: s.text,
                     })),
             inferPcm: async (sessionId, pcmInt16Base64, reset) => {
                 const vadCommand: VideoToExtensionCommand<VadInferPcmMessage> = {
@@ -386,7 +393,66 @@ export default class Binding {
                 };
                 send(disposeCommand);
             },
+            prepareAsrModel: async (language) => {
+                const prepCommand: VideoToExtensionCommand<AsrPrepareModelMessage> = {
+                    sender: 'asbplayer-video',
+                    message: {
+                        command: 'asr-prepare-model',
+                        language,
+                    },
+                    src: this._registeredVideoSrc,
+                };
+                return request<AsrModelStatusResponse>(prepCommand, { timeoutMs: 15_000 });
+            },
+            transcribeUtterance: async (language, pcmInt16Base64) => {
+                const asrCommand: VideoToExtensionCommand<AsrTranscribeUtteranceMessage> = {
+                    sender: 'asbplayer-video',
+                    message: {
+                        command: 'asr-transcribe-utterance',
+                        language,
+                        pcmInt16Base64,
+                    },
+                    src: this._registeredVideoSrc,
+                };
+                const response = await request<AsrTranscribeUtteranceResponse>(asrCommand, { timeoutMs: 45_000 });
+                return response.text;
+            },
+            onProgress: (progress) => {
+                if (progress.kind === 'downloading') {
+                    if (
+                        this._lastAudioDownloadToastPct < 0 ||
+                        progress.progressPct - this._lastAudioDownloadToastPct >= 20 ||
+                        progress.progressPct >= 95
+                    ) {
+                        this._lastAudioDownloadToastPct = progress.progressPct;
+                        this.subtitleController.notification({
+                            text: i18n.t('subtitleSync.audioDownloadingModel', {
+                                percent: progress.progressPct,
+                            }),
+                            autoHideDuration: 4000,
+                        });
+                    }
+                } else if (progress.kind === 'confirming' && progress.snippet) {
+                    if (progress.snippet !== this._lastAudioConfirmSnippet) {
+                        this._lastAudioConfirmSnippet = progress.snippet;
+                        this.subtitleController.notification({
+                            text: i18n.t('subtitleSync.audioConfirmingSpeech', {
+                                snippet: progress.snippet,
+                            }),
+                            autoHideDuration: 3500,
+                        });
+                    }
+                } else if (progress.kind === 'listening' && this._lastAudioDownloadToastPct >= 0) {
+                    this._lastAudioDownloadToastPct = -1;
+                    this.subtitleController.notification({
+                        text: i18n.t('subtitleSync.audioListening'),
+                        autoHideDuration: 3500,
+                    });
+                }
+            },
             onComplete: (track, result, speechCues) => {
+                this._lastAudioDownloadToastPct = -1;
+                this._lastAudioConfirmSnippet = '';
                 this.playbackEngine.subtitleOffsetChanged(0, { notifyPlayer: true });
                 this.alignTrack(track, result.segments, {
                     track,
@@ -404,6 +470,8 @@ export default class Binding {
                 });
             },
             onError: (reason) => {
+                this._lastAudioDownloadToastPct = -1;
+                this._lastAudioConfirmSnippet = '';
                 const locKey =
                     reason === 'capture_blocked' || reason === 'silent_stream'
                         ? 'subtitleSync.audioCaptureError'
@@ -416,7 +484,11 @@ export default class Binding {
                 });
                 this.mobileVideoOverlayController.refreshFrameSize();
             },
-            onStateChange: () => {
+            onStateChange: (listening) => {
+                if (!listening) {
+                    this._lastAudioDownloadToastPct = -1;
+                    this._lastAudioConfirmSnippet = '';
+                }
                 this.mobileVideoOverlayController.refreshFrameSize();
             },
         });

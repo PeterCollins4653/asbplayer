@@ -939,6 +939,8 @@
         "modeShortOff": "Off",
         "statusListening": "Currently listening to video audio… (you can switch to a subtitle reference anytime)",
         "statusSubtitle": "Active sync: {{reference}} ({{mode}})",
-        "statusAudio": "Active sync: Video audio ({{mode}})"
+        "statusAudio": "Active sync: Video audio ({{mode}})",
+        "audioDownloadingModel": "Downloading speech model (one-time)… {{percent}}%",
+        "audioConfirmingSpeech": "Heard dialogue (\"{{snippet}}\") — confirming sync…"
     }
 }
