@@ -109,7 +109,7 @@ export default defineConfig({
         const title = extTitle(isDev);
         const name =
             browser === 'firefox'
-                ? `${title} (Auto-Sync): Language-learning with subtitles`
+                ? `${title} (Auto-Sync)`
                 : `${title}: Language-learning with subtitles`;
 
         let manifest: UserManifest = {
