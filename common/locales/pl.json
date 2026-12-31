@@ -212,7 +212,8 @@
         "hideSubtitlePlayer": "Schowaj listę napisów",
         "currentTimestamp": "Bieżący znacznik czasu",
         "showBlurOverlay": "Pokaż panel rozmycia",
-        "hideBlurOverlay": "Ukryj panel rozmycia"
+        "hideBlurOverlay": "Ukryj panel rozmycia",
+        "subtitleSync": "Sync to Reference"
     },
     "copyHistory": {
         "blank": "Puste",
@@ -880,5 +881,35 @@
         "incomingRequest": "An external extension is requesting to connect to asbplayer.",
         "extensionDetailsHelper": "Extension details can be viewed at <0>{{address}}</0>.",
         "warning": "Once approved, extension <0>{{id}}</0> will be able to control asbplayer. Only approve if you recognize it."
+    },
+    "subtitleSync": {
+        "title": "Sync subtitles to a reference",
+        "description": "Align subtitle timing to match a correctly-timed reference track (any language).",
+        "primaryTrack": "Subtitle to adjust",
+        "reference": "Reference track",
+        "noReference": "None (do not auto-sync)",
+        "syncTrackToReference": "Auto-sync Track {{trackNumber}} to reference",
+        "uploadFile": "Upload a file…",
+        "chooseFile": "Choose file",
+        "trackLabel": "Track {{number}}",
+        "mode": "Alignment mode",
+        "modeAuto": "Auto (offset + mid-episode cuts)",
+        "modeConstant": "Constant offset only",
+        "capturedDuringPlaybackHint": "This track is captured while playing; if only a few lines are captured yet, you can re-sync later from the Side Panel.",
+        "detect": "Detect alignment",
+        "detectedOffset": "Detected offset: {{offset}}",
+        "detectedSplits": "Detected {{count}} segments (mid-episode cuts found):",
+        "segmentStart": "Start",
+        "segmentEnd": "End",
+        "confidence": "Match confidence: {{percent}}%",
+        "lowConfidence": "Low confidence: the detected alignment may be inaccurate.",
+        "noMatch": "Could not detect a reliable alignment. Try a different reference.",
+        "fileError": "Could not read the reference subtitle track.",
+        "apply": "Apply",
+        "undo": "Undo",
+        "applied": "Applied offset: {{offset}}",
+        "appliedSplits": "Applied {{count}}-segment alignment",
+        "toastOffset": "Synced: {{offset}} ({{percent}}% match)",
+        "toastSplit": "Synced {{count}} segments ({{first}} → {{last}}, {{percent}}% match)"
     }
 }

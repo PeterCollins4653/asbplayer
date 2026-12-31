@@ -20,8 +20,10 @@ import Typography from '@mui/material/Typography';
 import makeStyles from '@mui/styles/makeStyles';
 import Switch from '@mui/material/Switch';
 import LabelWithHoverEffect from '@project/common/ui/components/LabelWithHoverEffect';
-import type { ConfirmedVideoDataSubtitleTrack, VideoDataSubtitleTrack } from '@project/common';
+import type { ConfirmedVideoDataSubtitleTrack, VideoDataSubtitleTrack } from '@project/common/model';
 import { VideoDataUiOpenReason } from '@project/common/model';
+import type { TrackSyncRequest } from '@project/common/protocol/message';
+import type { AlignmentMode } from '@project/common/subtitle-sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isMobile } from 'react-device-detect';
@@ -223,13 +225,15 @@ interface Props {
     isGenericPage?: boolean;
     showGenericPageOption?: boolean;
     genericSubtitleParser?: GenericParseType;
+    showSubtitleSyncOption?: boolean;
     fileSelector: FileSelector;
     onCancel: () => void;
     onOpenSettings: () => void;
     onConfirm: (
         track: ConfirmedVideoDataSubtitleTrack[],
         shouldRememberTrackChoices: boolean,
-        audioTrackIndex?: number
+        audioTrackIndex?: number,
+        syncRequest?: TrackSyncRequest
     ) => void;
     onSetActiveProfile: (profile: string | undefined) => void;
     onOnlineSourceConfigChanged: (state: Partial<OnlineSubtitleSourceConfig>) => void;
@@ -263,6 +267,7 @@ export default function VideoDataSyncDialog({
     isGenericPage,
     showGenericPageOption,
     genericSubtitleParser,
+    showSubtitleSyncOption,
     fileSelector,
     onCancel,
     onOpenSettings,
@@ -283,14 +288,60 @@ export default function VideoDataSyncDialog({
     }, [open, audioTrackIndex, audioTracks]);
     const [shouldRememberTrackChoices, setShouldRememberTrackChoices] = useState(false);
     const [genericSubtitleParserChanged, setGenericSubtitleParserChanged] = useState(false);
+    const [syncTargetSlot, setSyncTargetSlot] = useState<number>(0);
+    const [syncReferenceTrackId, setSyncReferenceTrackId] = useState<string>(emptySubtitleSlotId);
+    const [syncMode, setSyncMode] = useState<AlignmentMode>('auto');
     const trimmedName = name.trim();
     const classes = createClasses();
 
     useEffect(() => {
         if (open) {
             setShouldRememberTrackChoices(defaultCheckboxState);
+            setSyncReferenceTrackId(emptySubtitleSlotId);
+            setSyncMode('auto');
         }
     }, [open, defaultCheckboxState]);
+
+    const selectedFileTrackSlots = useMemo(() => {
+        const slots: { slotIndex: number; track: VideoDataSubtitleTrack }[] = [];
+        selectedSubtitleTrackIds.forEach((id, slotIndex) => {
+            if (id === emptySubtitleSlotId) return;
+            const track = subtitleTracks.find((t) => t.id === id);
+            if (track && isFileSubtitle(track) && !track.disabledReason) {
+                slots.push({ slotIndex, track });
+            }
+        });
+        return slots;
+    }, [selectedSubtitleTrackIds, subtitleTracks]);
+
+    const activeSyncTargetSlot = useMemo(() => {
+        if (selectedFileTrackSlots.some((s) => s.slotIndex === syncTargetSlot)) {
+            return syncTargetSlot;
+        }
+        return selectedFileTrackSlots[0]?.slotIndex ?? 0;
+    }, [selectedFileTrackSlots, syncTargetSlot]);
+
+    const activeSyncTargetTrackId = selectedSubtitleTrackIds[activeSyncTargetSlot];
+
+    const syncReferenceCandidates = useMemo(
+        () =>
+            subtitleTracks.filter(
+                (track) =>
+                    !isEmptySubtitleSlot(track) &&
+                    !track.disabledReason &&
+                    !track.progressive &&
+                    track.id !== activeSyncTargetTrackId
+            ),
+        [subtitleTracks, activeSyncTargetTrackId]
+    );
+
+    const selectedSyncReferenceTrack = useMemo(
+        () => syncReferenceCandidates.find((track) => track.id === syncReferenceTrackId),
+        [syncReferenceCandidates, syncReferenceTrackId]
+    );
+
+    const canShowSubtitleSync =
+        Boolean(showSubtitleSyncOption) && selectedFileTrackSlots.length > 0 && syncReferenceCandidates.length > 0;
 
     useEffect(() => {
         if (open) setGenericSubtitleParserChanged(false);
@@ -329,12 +380,34 @@ export default function VideoDataSyncDialog({
         });
     }, [suggestedName, selectedSubtitleTrackIds, subtitleTracks]);
 
+    function toConfirmedSubtitleTrack(subtitle: VideoDataSubtitleTrack): ConfirmedVideoDataSubtitleTrack {
+        const { file, label } = subtitle;
+        const fileName = file?.name ?? label;
+        const trackName = isFileSubtitle(subtitle)
+            ? fileName.substring(0, fileName.lastIndexOf('.'))
+            : calculateVideoName(trimmedName, label, false);
+
+        return {
+            name: trackName,
+            ...subtitle,
+        };
+    }
+
     function handleOkButtonClick() {
         const selectedSubtitleTracks: ConfirmedVideoDataSubtitleTrack[] = allSelectedSubtitleTracks();
+        const syncRequest: TrackSyncRequest | undefined =
+            canShowSubtitleSync && selectedSyncReferenceTrack !== undefined
+                ? {
+                      targetTrackIndex: activeSyncTargetSlot,
+                      referenceTrack: toConfirmedSubtitleTrack(selectedSyncReferenceTrack),
+                      mode: syncMode,
+                  }
+                : undefined;
         onConfirm(
             selectedSubtitleTracks,
             shouldRememberTrackChoices,
-            audioTracks?.length === 1 ? undefined : selectedAudioTrackIndex
+            audioTracks?.length === 1 ? undefined : selectedAudioTrackIndex,
+            syncRequest
         );
     }
 
@@ -701,6 +774,88 @@ export default function VideoDataSyncDialog({
                                 </>
                             )}
                             {threeSubtitleTrackSelectors}
+                            {canShowSubtitleSync && (
+                                <>
+                                    <Grid item>
+                                        <Divider />
+                                    </Grid>
+                                    {selectedFileTrackSlots.length > 1 && (
+                                        <Grid item style={{ width: '100%' }}>
+                                            <TextField
+                                                select
+                                                fullWidth
+                                                color="primary"
+                                                variant="filled"
+                                                label={t('subtitleSync.primaryTrack')}
+                                                value={activeSyncTargetSlot}
+                                                disabled={isLoading || disabled}
+                                                onChange={(e) => setSyncTargetSlot(Number(e.target.value))}
+                                            >
+                                                {selectedFileTrackSlots.map(({ slotIndex, track }) => (
+                                                    <MenuItem key={slotIndex} value={slotIndex}>
+                                                        {`${t('extension.videoDataSync.subtitleTrack')} ${slotIndex + 1} — ${track.label}`}
+                                                    </MenuItem>
+                                                ))}
+                                            </TextField>
+                                        </Grid>
+                                    )}
+                                    <Grid item style={{ width: '100%' }}>
+                                        <TextField
+                                            select
+                                            fullWidth
+                                            color="primary"
+                                            variant="filled"
+                                            label={t('subtitleSync.syncTrackToReference', {
+                                                trackNumber: activeSyncTargetSlot + 1,
+                                            })}
+                                            value={selectedSyncReferenceTrack?.id ?? emptySubtitleSlotId}
+                                            disabled={isLoading || disabled}
+                                            onChange={(e) => setSyncReferenceTrackId(e.target.value)}
+                                        >
+                                            <MenuItem value={emptySubtitleSlotId}>
+                                                {t('subtitleSync.noReference')}
+                                            </MenuItem>
+                                            {syncReferenceCandidates.map((subtitle) => {
+                                                const Icon = subtitleTrackIcon(subtitle);
+                                                return (
+                                                    <MenuItem key={subtitle.id} value={subtitle.id}>
+                                                        <Icon
+                                                            fontSize="small"
+                                                            sx={{ mr: 1, verticalAlign: 'middle' }}
+                                                        />
+                                                        {subtitle.label}
+                                                    </MenuItem>
+                                                );
+                                            })}
+                                        </TextField>
+                                    </Grid>
+                                    {selectedSyncReferenceTrack !== undefined && (
+                                        <Grid item style={{ width: '100%' }}>
+                                            <TextField
+                                                select
+                                                fullWidth
+                                                size="small"
+                                                color="primary"
+                                                variant="filled"
+                                                label={t('subtitleSync.mode')}
+                                                value={syncMode}
+                                                disabled={isLoading || disabled}
+                                                onChange={(e) => setSyncMode(e.target.value as AlignmentMode)}
+                                            >
+                                                <MenuItem value="auto">{t('subtitleSync.modeAuto')}</MenuItem>
+                                                <MenuItem value="constant">{t('subtitleSync.modeConstant')}</MenuItem>
+                                            </TextField>
+                                        </Grid>
+                                    )}
+                                    {selectedSyncReferenceTrack?.capturedDuringPlayback && (
+                                        <Grid item>
+                                            <Alert severity="info">
+                                                {t('subtitleSync.capturedDuringPlaybackHint')}
+                                            </Alert>
+                                        </Grid>
+                                    )}
+                                </>
+                            )}
                             {!hideRememberTrackPreferenceToggle && (
                                 <Grid item>
                                     <LabelWithHoverEffect

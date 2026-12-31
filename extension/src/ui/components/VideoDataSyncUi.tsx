@@ -11,6 +11,7 @@ import type {
     ConfirmedVideoDataSubtitleTrack,
     Message,
     SerializedSubtitleFile,
+    TrackSyncRequest,
     UpdateStateMessage,
     VideoDataUiBridgeConfirmMessage,
     VideoDataUiBridgeOpenFileMessage,
@@ -91,7 +92,12 @@ export default function VideoDataSyncUi({ bridge }: Props) {
         bridge.sendMessageFromServer({ command: 'cancel' });
     }, [bridge, closeSubtitleTrackSelector]);
     const handleConfirm = useCallback(
-        (data: ConfirmedVideoDataSubtitleTrack[], shouldRememberTrackChoices: boolean) => {
+        (
+            data: ConfirmedVideoDataSubtitleTrack[],
+            shouldRememberTrackChoices: boolean,
+            _audioTrackIndex?: number,
+            syncRequest?: TrackSyncRequest
+        ) => {
             closeSubtitleTrackSelector();
 
             const message: VideoDataUiBridgeConfirmMessage = {
@@ -99,6 +105,7 @@ export default function VideoDataSyncUi({ bridge }: Props) {
                 data,
                 shouldRememberTrackChoices,
                 syncWithAsbplayerId: openedFromAsbplayerId.length > 0 ? openedFromAsbplayerId : undefined,
+                syncRequest,
             };
             bridge.sendMessageFromServer(message);
         },
@@ -293,6 +300,7 @@ export default function VideoDataSyncUi({ bridge }: Props) {
                     isGenericPage={isGenericPage}
                     showGenericPageOption={showGenericPageOption}
                     genericSubtitleParser={genericSubtitleParser}
+                    showSubtitleSyncOption
                     fileSelector={fileSelector}
                     onCancel={handleCancel}
                     onOpenFiles={handleOpenFiles}
