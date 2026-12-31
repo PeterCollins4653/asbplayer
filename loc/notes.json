@@ -853,7 +853,9 @@
         "subtitleSync.modeShortOff": "Short label for Off sync mode in status banners.",
         "subtitleSync.statusListening": "Status banner in the Side Panel sync dialog while actively listening to video audio.",
         "subtitleSync.statusSubtitle": "Status banner in the Side Panel sync dialog showing active reference subtitle sync.",
-        "subtitleSync.statusAudio": "Status banner in the Side Panel sync dialog showing active video audio sync."
+        "subtitleSync.statusAudio": "Status banner in the Side Panel sync dialog showing active video audio sync.",
+        "subtitleSync.audioDownloadingModel": "Progress toast shown during the one-time download of the local speech recognition model for audio sync.",
+        "subtitleSync.audioConfirmingSpeech": "Progress toast shown when audio sync has heard a line of dialogue and is confirming the match."
     },
     "extension": {
         "extensionDescription.message": "Description displayed for extension in browser's extension manager.",
