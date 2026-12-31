@@ -3,6 +3,7 @@ import type { AnkiSettings, TokenState, TokenStatus } from '@project/common/sett
 import type { GenericParseType, OnlineSubtitleSourceConfig } from '@project/common/global-state';
 import type { TokenStatusInfo } from '@project/common/dictionary-db';
 import type { PitchAccentPosition } from '@project/common/integrations/yomitan';
+import type { SubtitleSyncOverlayMode } from '@project/common/subtitle-sync';
 
 type Profile = { name: string };
 
@@ -66,6 +67,9 @@ export interface SubtitleModel {
     readonly end: number;
     readonly originalStart: number;
     readonly originalEnd: number;
+    /** Cue start/end before reference auto-sync, retained for lossless mode switching and re-sync. */
+    readonly unalignedStart?: number;
+    readonly unalignedEnd?: number;
     readonly displayTime?: string;
     readonly displayEndTime?: string;
     readonly track: number;
@@ -381,6 +385,8 @@ export interface MobileOverlayModel {
     themeType: 'dark' | 'light';
     playModes: PlayMode[];
     overlayInstanceId?: string;
+    /** Active reference auto-sync mode when a sync session exists for the loaded subtitles. */
+    subtitleSyncMode?: SubtitleSyncOverlayMode;
 }
 
 export enum ControlType {

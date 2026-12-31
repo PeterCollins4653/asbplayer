@@ -29,6 +29,7 @@ import type {
 import type { AsbplayerSettings, SettingsProvider } from '@project/common/settings';
 import { base64ToBlob, bufferToBase64 } from '@project/common/util/base64';
 import type Binding from '@project/extension/src/services/binding';
+import type { SubtitleSyncSessionInput } from '@project/extension/src/services/binding';
 import { currentPageDelegate } from '@project/extension/src/services/pages';
 import type UiFrame from '@project/extension/src/services/ui-frame';
 import { uiFrameForHtml } from '@project/extension/src/services/ui-frame';
@@ -804,20 +805,29 @@ export default class VideoDataSyncController {
 
             let trackAlignments: Record<number, readonly AlignmentSegment[]> | undefined;
             let alignmentResult: SubtitleAlignmentResult | undefined;
+            let syncSession: SubtitleSyncSessionInput | undefined;
             if (syncRequest !== undefined && tracks[syncRequest.targetTrackIndex]?.fileParts.length) {
-                alignmentResult = await this._computeTrackAlignment(data, tracks, syncRequest, signal);
+                const computed = await this._computeTrackAlignment(data, tracks, syncRequest, signal);
                 signal.throwIfAborted();
-                if (alignmentResult && alignmentResult.confidence > 0 && alignmentResult.segments.length > 0) {
-                    trackAlignments = {
-                        [syncRequest.targetTrackIndex]: alignmentResult.segments,
+                if (computed) {
+                    alignmentResult = computed.result;
+                    syncSession = {
+                        track: syncRequest.targetTrackIndex,
+                        referenceCues: computed.referenceCues,
+                        mode: syncRequest.mode,
                     };
+                    if (alignmentResult.confidence > 0 && alignmentResult.segments.length > 0) {
+                        trackAlignments = {
+                            [syncRequest.targetTrackIndex]: alignmentResult.segments,
+                        };
+                    }
                 }
             }
 
             if (progressive) {
-                await this._startProgressiveSubtitles(data, tracks, load, { ...options, trackAlignments });
+                await this._startProgressiveSubtitles(data, tracks, load, { ...options, trackAlignments, syncSession });
             } else {
-                await this._syncSubtitles(tracks, signal, syncWithAsbplayerId, trackAlignments);
+                await this._syncSubtitles(tracks, signal, syncWithAsbplayerId, trackAlignments, syncSession);
             }
 
             if (syncRequest !== undefined && alignmentResult !== undefined) {
@@ -844,6 +854,7 @@ export default class VideoDataSyncController {
             isNewSource: boolean;
             syncWithAsbplayerId?: string;
             trackAlignments?: Record<number, readonly AlignmentSegment[]>;
+            syncSession?: SubtitleSyncSessionInput;
         }
     ) {
         const { signal } = load.controller;
@@ -912,7 +923,7 @@ export default class VideoDataSyncController {
         loadedTracks: readonly LoadableSubtitleTrack<SerializedSubtitleFile>[],
         syncRequest: TrackSyncRequest,
         signal: AbortSignal
-    ): Promise<SubtitleAlignmentResult | undefined> {
+    ): Promise<{ result: SubtitleAlignmentResult; referenceCues: TimingCue[] } | undefined> {
         try {
             const targetParts = loadedTracks[syncRequest.targetTrackIndex]?.fileParts;
             if (!targetParts || targetParts.length === 0) return undefined;
@@ -950,7 +961,10 @@ export default class VideoDataSyncController {
             ]);
             signal.throwIfAborted();
 
-            return alignSubtitles(primaryCues, referenceCues, { mode: syncRequest.mode });
+            return {
+                result: alignSubtitles(primaryCues, referenceCues, { mode: syncRequest.mode }),
+                referenceCues,
+            };
         } catch (error) {
             if (!signal.aborted) {
                 asbError('subtitle/sync', 'Reference subtitle alignment failed:', error);
@@ -995,7 +1009,8 @@ export default class VideoDataSyncController {
         serializedTracks: LoadableSubtitleTrack<SerializedSubtitleFile>[],
         signal: AbortSignal,
         syncWithAsbplayerId: string | undefined,
-        trackAlignments?: Record<number, readonly AlignmentSegment[]>
+        trackAlignments?: Record<number, readonly AlignmentSegment[]>,
+        syncSession?: SubtitleSyncSessionInput
     ) {
         const tracks = await Promise.all(
             serializedTracks.map(async ({ fileParts }) => ({
@@ -1021,7 +1036,7 @@ export default class VideoDataSyncController {
         }));
         try {
             signal.throwIfAborted();
-            await this._context.loadSubtitles(tracks, { signal, syncWithAsbplayerId, trackAlignments });
+            await this._context.loadSubtitles(tracks, { signal, syncWithAsbplayerId, trackAlignments, syncSession });
             asbTrace('subtitle/sync', 'Loaded retrieved subtitle files', {
                 fileCount,
                 totalBytes,

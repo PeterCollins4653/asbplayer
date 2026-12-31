@@ -2,6 +2,7 @@ import { asbError } from '@project/common/log';
 import { download } from '@project/common/util';
 import { MediaFragment } from '@project/common';
 import type {
+    AlignmentMode,
     AlignmentSegment,
     AlignTrackSubtitlesToVideoMessage,
     AsbplayerInstance,
@@ -365,11 +366,16 @@ export default function SidePanel({
     );
 
     const handleApplyTrackAlignment = useCallback(
-        (track: number, segments: readonly AlignmentSegment[]) => {
+        (
+            track: number,
+            segments: readonly AlignmentSegment[],
+            mode?: AlignmentMode,
+            referenceCues?: readonly TimingCue[]
+        ) => {
             if (syncedVideoTab === undefined) return;
             const command: AsbPlayerToVideoCommandV2<AlignTrackSubtitlesToVideoMessage> = {
                 sender: 'asbplayerv2',
-                message: { command: 'align-track-subtitles', track, segments },
+                message: { command: 'align-track-subtitles', track, segments, mode, referenceCues },
                 tabId: syncedVideoTab.id,
                 src: syncedVideoTab.src,
             };

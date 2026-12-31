@@ -15,6 +15,7 @@ import {
     clampMediaTimestamp,
     errorMessageFromVideo,
     extractText,
+    formatAsSignedMs,
     sourceString,
     subtitleTimestampWithDelay,
     surroundingSubtitlesAroundInterval,
@@ -36,6 +37,7 @@ import { asbError, asbTrace, asbWarn } from '@project/common/log';
 import { clipboardWrite } from '@project/common/util/clipboard';
 import { extensionBackgroundClipboardWrite } from '@/services/clipboard';
 import {
+    alignSubtitles,
     cropAndResize,
     PostMineAction,
     PostMinePlayback,
@@ -45,10 +47,13 @@ import {
     VideoDataUiOpenReason,
 } from '@project/common';
 import type {
+    AlignmentMode,
     AlignmentSegment,
     AlignTrackSubtitlesToVideoMessage,
     FetchDetectedSubtitleTrackCuesMessage,
     RestoreTrackTimingsToVideoMessage,
+    SubtitleSyncOverlayMode,
+    TimingCue,
     TrackCueTimingSnapshot,
     SubtitleSourceMessage,
     SubtitleSourceToVideoMessage,
@@ -205,6 +210,18 @@ interface SubtitleSource {
     trackAlignments?: Record<number, readonly AlignmentSegment[]>;
 }
 
+export interface SubtitleSyncSessionInput {
+    readonly track: number;
+    readonly referenceCues: readonly TimingCue[];
+    readonly mode: AlignmentMode;
+}
+
+interface SubtitleSyncSession {
+    readonly track: number;
+    readonly referenceCues: readonly TimingCue[];
+    mode: SubtitleSyncOverlayMode;
+}
+
 export default class Binding {
     private readonly subtitleStream = new SubtitleStream();
 
@@ -234,6 +251,7 @@ export default class Binding {
     private _speedChangeStep = 0.1;
     private _lastProfile?: string;
     private _subtitleSource?: SubtitleSource;
+    private _subtitleSyncSession?: SubtitleSyncSession;
     // Seeded from the clock so that a reloaded page never repeats a revision an external client has seen.
     private _subtitlesRevision = Date.now();
     private _subtitleRefreshId = 0;
@@ -1087,7 +1105,17 @@ export default class Binding {
                     }
                     case 'align-track-subtitles': {
                         const alignMessage = request.message as AlignTrackSubtitlesToVideoMessage;
-                        this.alignTrack(alignMessage.track, alignMessage.segments);
+                        this.alignTrack(
+                            alignMessage.track,
+                            alignMessage.segments,
+                            alignMessage.mode && alignMessage.referenceCues
+                                ? {
+                                      track: alignMessage.track,
+                                      mode: alignMessage.mode,
+                                      referenceCues: alignMessage.referenceCues,
+                                  }
+                                : undefined
+                        );
                         break;
                     }
                     case 'restore-track-timings': {
@@ -1974,13 +2002,18 @@ export default class Binding {
             syncWithAsbplayerId,
             signal,
             trackAlignments,
+            syncSession,
         }: {
             syncWithAsbplayerId?: string;
             signal?: AbortSignal;
             trackAlignments?: Record<number, readonly AlignmentSegment[]>;
+            syncSession?: SubtitleSyncSessionInput;
         } = {}
     ) {
         this._subtitleSource = undefined;
+        this._subtitleSyncSession = syncSession
+            ? { track: syncSession.track, referenceCues: syncSession.referenceCues, mode: syncSession.mode }
+            : undefined;
         if (!signal) this.videoDataSyncController.cancelSubtitleLoad({ clearSubtitles: true });
         const {
             streamingSubtitleListPreference,
@@ -2101,12 +2134,17 @@ export default class Binding {
             isNewSource,
             syncWithAsbplayerId,
             trackAlignments,
+            syncSession,
         }: {
             isNewSource: boolean;
             syncWithAsbplayerId?: string;
             trackAlignments?: Record<number, readonly AlignmentSegment[]>;
+            syncSession?: SubtitleSyncSessionInput;
         }
     ): Promise<void> {
+        this._subtitleSyncSession = syncSession
+            ? { track: syncSession.track, referenceCues: syncSession.referenceCues, mode: syncSession.mode }
+            : undefined;
         const settings = await this.settings.getAll();
         const subtitles = await this._parseSubtitles({
             tracks,
@@ -2137,16 +2175,125 @@ export default class Binding {
         this.updateSubtitleSource({ type: 'snapshot', ...source.sourceSnapshot() }, { isNewSource });
     }
 
-    alignTrack(trackIndex: number, segments: readonly AlignmentSegment[]): void {
+    get subtitleSyncMode(): SubtitleSyncOverlayMode | undefined {
+        return this._subtitleSyncSession?.mode;
+    }
+
+    resyncSubtitles(): void {
+        if (!this._subtitleSyncSession) return;
+        this._applySyncSessionMode(this._subtitleSyncSession.mode, { isResync: true });
+    }
+
+    cycleSubtitleSyncMode(): void {
+        if (!this._subtitleSyncSession) return;
+        const current = this._subtitleSyncSession.mode;
+        const nextMode: SubtitleSyncOverlayMode =
+            current === 'auto' ? 'constant' : current === 'constant' ? 'none' : 'auto';
+        this._subtitleSyncSession.mode = nextMode;
+        this._applySyncSessionMode(nextMode, { isResync: false });
+    }
+
+    private _applySyncSessionMode(mode: SubtitleSyncOverlayMode, { isResync }: { isResync: boolean }): void {
+        const session = this._subtitleSyncSession;
+        if (!session || this.subtitleController.subtitles.length === 0) return;
+
+        // Reset any manual offset back to 0 so the user gets a clean baseline.
+        this.playbackEngine.subtitleOffsetChanged(0, { notifyPlayer: true });
+
+        if (mode === 'none') {
+            const restored = this.subtitleController.subtitles
+                .map((subtitle) => {
+                    if (subtitle.track !== session.track) return subtitle;
+                    const baseStart = subtitle.unalignedStart ?? subtitle.originalStart;
+                    const baseEnd = subtitle.unalignedEnd ?? subtitle.originalEnd;
+                    return {
+                        ...subtitle,
+                        unalignedStart: baseStart,
+                        unalignedEnd: baseEnd,
+                        originalStart: baseStart,
+                        originalEnd: baseEnd,
+                        start: baseStart,
+                        end: baseEnd,
+                    };
+                })
+                .sort((a, b) => a.start - b.start || a.track - b.track)
+                .map((subtitle, index) => ({ ...subtitle, index }));
+
+            const subtitleFileNames = this.subtitleController.subtitleFileNames ?? [];
+            this.subtitleStream.replace(restored, subtitleFileNames);
+            this.updateSubtitleSource(
+                { type: 'snapshot', ...this.subtitleStream.sourceSnapshot() },
+                { isNewSource: false }
+            );
+            this.subtitleController.notification({
+                text: i18n.t(isResync ? 'subtitleSync.toastResyncOff' : 'subtitleSync.toastModeNone'),
+                autoHideDuration: 3500,
+            });
+            void this.mobileVideoOverlayController.updateModel();
+            return;
+        }
+
+        const primaryCues: TimingCue[] = this.subtitleController.subtitles
+            .filter((s) => s.track === session.track)
+            .map((s) => ({
+                start: s.unalignedStart ?? s.originalStart,
+                end: s.unalignedEnd ?? s.originalEnd,
+            }));
+        const result = alignSubtitles(primaryCues, session.referenceCues, { mode });
+
+        if (result.confidence > 0 && result.segments.length > 0) {
+            this.alignTrack(session.track, result.segments);
+            const confidencePct = Math.round(result.confidence * 100);
+            const modeLabel = i18n.t(mode === 'auto' ? 'subtitleSync.modeShortAuto' : 'subtitleSync.modeShortConstant');
+            const text = result.usedSplits
+                ? i18n.t('subtitleSync.toastModeSplit', {
+                      mode: modeLabel,
+                      count: result.segments.length,
+                      first: formatAsSignedMs(result.segments[0].offsetMs),
+                      last: formatAsSignedMs(result.segments[result.segments.length - 1].offsetMs),
+                      percent: confidencePct,
+                  })
+                : i18n.t('subtitleSync.toastModeOffset', {
+                      mode: modeLabel,
+                      offset: formatAsSignedMs(result.offsetMs),
+                      percent: confidencePct,
+                  });
+            this.subtitleController.notification({ text, autoHideDuration: 3500 });
+        } else {
+            this.subtitleController.notification({
+                text: i18n.t('subtitleSync.noMatch'),
+                autoHideDuration: 3500,
+            });
+        }
+        void this.mobileVideoOverlayController.updateModel();
+    }
+
+    alignTrack(
+        trackIndex: number,
+        segments: readonly AlignmentSegment[],
+        sessionInput?: SubtitleSyncSessionInput
+    ): void {
         if (segments.length === 0 || this.subtitleController.subtitles.length === 0) return;
+
+        if (sessionInput) {
+            this._subtitleSyncSession = {
+                track: sessionInput.track,
+                referenceCues: sessionInput.referenceCues,
+                mode: sessionInput.mode,
+            };
+        }
 
         const currentOffset = this.playbackEngine.currentSubtitleOffset;
         const updated = this.subtitleController.subtitles
             .map((subtitle) => {
                 if (subtitle.track !== trackIndex) return subtitle;
-                const shifted = shiftCueTiming(subtitle.originalStart, subtitle.originalEnd, segments);
+                const baseStart = subtitle.unalignedStart ?? subtitle.originalStart;
+                const baseEnd = subtitle.unalignedEnd ?? subtitle.originalEnd;
+                const shifted = shiftCueTiming(baseStart, baseEnd, segments);
                 return {
                     ...subtitle,
+                    unalignedStart: baseStart,
+                    unalignedEnd: baseEnd,
                     originalStart: shifted.start,
                     originalEnd: shifted.end,
                     start: shifted.start + currentOffset,
@@ -2162,6 +2309,9 @@ export default class Binding {
             { type: 'snapshot', ...this.subtitleStream.sourceSnapshot() },
             { isNewSource: false }
         );
+        if (sessionInput) {
+            this.mobileVideoOverlayController.refreshFrameSize();
+        }
     }
 
     restoreTrackTimings(trackIndex: number, timings: readonly TrackCueTimingSnapshot[]): void {
@@ -2215,6 +2365,8 @@ export default class Binding {
                 end: timing.end + source.offset,
                 originalStart: timing.start,
                 originalEnd: timing.end,
+                unalignedStart: subtitle.start,
+                unalignedEnd: subtitle.end,
             };
         });
         aligned.sort((a, b) => a.start - b.start || a.track - b.track);
