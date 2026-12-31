@@ -172,6 +172,8 @@ export class MobileVideoOverlayController {
                 this._context.resyncSubtitles();
             } else if (message.message.command === 'cycle-subtitle-sync-mode') {
                 this._context.cycleSubtitleSyncMode();
+            } else if (message.message.command === 'toggle-audio-sync') {
+                void this._context.toggleAudioSync();
             }
         };
         browser.runtime.onMessage.addListener(this._messageListener);
@@ -235,6 +237,8 @@ export class MobileVideoOverlayController {
             overlayInstanceId: this._overlayInstanceId,
             themeType,
             subtitleSyncMode: this._context.subtitleSyncMode,
+            subtitleSyncSource: this._context.subtitleSyncSource,
+            audioSyncListening: this._context.audioSyncListening,
         };
         return model;
     }
@@ -315,7 +319,11 @@ export class MobileVideoOverlayController {
         const smallScreen = videoRect.height < smallScreenVideoHeightThreshold;
         const height = smallScreen ? 64 : 108;
         const tooltips = !smallScreen;
-        const maxWidth = this._context.subtitleSyncMode !== undefined ? 500 : 410;
+        const hasTwoSyncButtons =
+            this._context.subtitleSyncMode !== undefined &&
+            !(this._context.subtitleSyncSource === 'audio' && this._context.audioSyncListening);
+        const hasOneSyncButton = !hasTwoSyncButtons && this._context.subtitleController.subtitles.length > 0;
+        const maxWidth = hasTwoSyncButtons ? 500 : hasOneSyncButton ? 456 : 410;
         const width = Math.min(window.innerWidth, maxWidth);
         const src = encodeURIComponent(this._context.registeredVideoSrc);
 

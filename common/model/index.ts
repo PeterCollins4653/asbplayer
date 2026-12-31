@@ -3,7 +3,7 @@ import type { AnkiSettings, TokenState, TokenStatus } from '@project/common/sett
 import type { GenericParseType, OnlineSubtitleSourceConfig } from '@project/common/global-state';
 import type { TokenStatusInfo } from '@project/common/dictionary-db';
 import type { PitchAccentPosition } from '@project/common/integrations/yomitan';
-import type { SubtitleSyncOverlayMode } from '@project/common/subtitle-sync';
+import type { SubtitleSyncOverlayMode, SubtitleSyncSource } from '@project/common/subtitle-sync';
 
 type Profile = { name: string };
 
@@ -387,6 +387,10 @@ export interface MobileOverlayModel {
     overlayInstanceId?: string;
     /** Active reference auto-sync mode when a sync session exists for the loaded subtitles. */
     subtitleSyncMode?: SubtitleSyncOverlayMode;
+    /** Active sync source ('subtitle' priority or 'audio' fallback). */
+    subtitleSyncSource?: SubtitleSyncSource;
+    /** True while passively listening to video audio for speech-band VAD sync. */
+    audioSyncListening?: boolean;
 }
 
 export enum ControlType {

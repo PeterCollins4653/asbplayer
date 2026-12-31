@@ -53,7 +53,10 @@ import type {
     FetchDetectedSubtitleTrackCuesMessage,
     RestoreTrackTimingsToVideoMessage,
     SubtitleSyncOverlayMode,
+    SubtitleSyncSource,
+    SubtitleSyncStatusResponse,
     TimingCue,
+    ToggleAudioSyncMessage,
     TrackCueTimingSnapshot,
     SubtitleSourceMessage,
     SubtitleSourceToVideoMessage,
@@ -140,6 +143,7 @@ import { MobileVideoOverlayController } from '@project/extension/src/controllers
 import NotificationController from '@project/extension/src/controllers/notification-controller';
 import SubtitleController from '@project/extension/src/controllers/subtitle-controller';
 import BulkExportController from '@project/extension/src/controllers/bulk-export-controller';
+import AudioSyncController from '@project/extension/src/controllers/audio-sync-controller';
 import VideoDataSyncController from '@project/extension/src/controllers/video-data-sync-controller';
 import AudioRecorder, { TimedRecordingInProgressError } from '@project/extension/src/services/audio-recorder';
 import { isMobile } from '@project/common/environment';
@@ -212,14 +216,18 @@ interface SubtitleSource {
 
 export interface SubtitleSyncSessionInput {
     readonly track: number;
+    readonly source: SubtitleSyncSource;
     readonly referenceCues: readonly TimingCue[];
     readonly mode: AlignmentMode;
+    readonly referenceLabel?: string;
 }
 
 interface SubtitleSyncSession {
     readonly track: number;
+    readonly source: SubtitleSyncSource;
     readonly referenceCues: readonly TimingCue[];
     mode: SubtitleSyncOverlayMode;
+    readonly referenceLabel?: string;
 }
 
 export default class Binding {
@@ -272,6 +280,7 @@ export default class Binding {
     readonly settings: SettingsProvider;
     private readonly _audioRecorder = new AudioRecorder();
     readonly bulkExportController: BulkExportController;
+    private readonly _audioSyncController: AudioSyncController;
 
     private copyToClipboardOnMine: boolean;
     private alwaysUseSubtitleForSentence: boolean;
@@ -340,6 +349,49 @@ export default class Binding {
         };
         this.mobileGestureController = new MobileGestureController(this);
         this.bulkExportController = new BulkExportController(this);
+        this._audioSyncController = new AudioSyncController(video, {
+            captureStream: () => this._captureStream(),
+            getPrimaryCues: (track) =>
+                this.subtitleController.subtitles
+                    .filter((s) => s.track === track)
+                    .map((s) => ({
+                        start: s.unalignedStart ?? s.originalStart,
+                        end: s.unalignedEnd ?? s.originalEnd,
+                    })),
+            onComplete: (track, result, speechCues) => {
+                this.playbackEngine.subtitleOffsetChanged(0, { notifyPlayer: true });
+                this.alignTrack(track, result.segments, {
+                    track,
+                    source: 'audio',
+                    mode: 'constant',
+                    referenceCues: speechCues,
+                });
+                const confidencePct = Math.round(result.confidence * 100);
+                this.subtitleController.notification({
+                    text: i18n.t('subtitleSync.audioSyncedToast', {
+                        offset: formatAsSignedMs(result.offsetMs),
+                        percent: confidencePct,
+                    }),
+                    autoHideDuration: 4500,
+                });
+            },
+            onError: (reason) => {
+                const locKey =
+                    reason === 'capture_blocked' || reason === 'silent_stream'
+                        ? 'subtitleSync.audioCaptureError'
+                        : reason === 'timeout'
+                          ? 'subtitleSync.audioTimeout'
+                          : 'subtitleSync.audioLowConfidence';
+                this.subtitleController.notification({
+                    text: i18n.t(locKey),
+                    autoHideDuration: 4500,
+                });
+                this.mobileVideoOverlayController.refreshFrameSize();
+            },
+            onStateChange: () => {
+                this.mobileVideoOverlayController.refreshFrameSize();
+            },
+        });
         this._disablePauseOnHover = false;
         this.hoveredToken = new HoveredToken();
         this.recordMedia = true;
@@ -1111,8 +1163,10 @@ export default class Binding {
                             alignMessage.mode && alignMessage.referenceCues
                                 ? {
                                       track: alignMessage.track,
+                                      source: 'subtitle',
                                       mode: alignMessage.mode,
                                       referenceCues: alignMessage.referenceCues,
+                                      referenceLabel: alignMessage.referenceLabel,
                                   }
                                 : undefined
                         );
@@ -1121,6 +1175,15 @@ export default class Binding {
                     case 'restore-track-timings': {
                         const restoreMessage = request.message as RestoreTrackTimingsToVideoMessage;
                         this.restoreTrackTimings(restoreMessage.track, restoreMessage.timings);
+                        break;
+                    }
+                    case 'toggle-audio-sync': {
+                        const toggleMessage = request.message as ToggleAudioSyncMessage;
+                        void this.toggleAudioSync(toggleMessage.track);
+                        break;
+                    }
+                    case 'request-subtitle-sync-status': {
+                        sendResponse(this.getSyncStatus());
                         break;
                     }
                     case 'request-playback-state': {
@@ -1684,6 +1747,8 @@ export default class Binding {
         this.mobileGestureController.unbind();
         this.notificationController.unbind();
         this.bulkExportController.unbind();
+        this._audioSyncController.stop({ notify: false });
+        this._subtitleSyncSession = undefined;
         this.subscribed = false;
 
         this._notifyVideoDisappeared(this._registeredVideoSrc);
@@ -2011,8 +2076,15 @@ export default class Binding {
         } = {}
     ) {
         this._subtitleSource = undefined;
+        this._audioSyncController.stop({ notify: false });
         this._subtitleSyncSession = syncSession
-            ? { track: syncSession.track, referenceCues: syncSession.referenceCues, mode: syncSession.mode }
+            ? {
+                  track: syncSession.track,
+                  source: syncSession.source,
+                  referenceCues: syncSession.referenceCues,
+                  mode: syncSession.mode,
+                  referenceLabel: syncSession.referenceLabel,
+              }
             : undefined;
         if (!signal) this.videoDataSyncController.cancelSubtitleLoad({ clearSubtitles: true });
         const {
@@ -2142,8 +2214,15 @@ export default class Binding {
             syncSession?: SubtitleSyncSessionInput;
         }
     ): Promise<void> {
+        this._audioSyncController.stop({ notify: false });
         this._subtitleSyncSession = syncSession
-            ? { track: syncSession.track, referenceCues: syncSession.referenceCues, mode: syncSession.mode }
+            ? {
+                  track: syncSession.track,
+                  source: syncSession.source,
+                  referenceCues: syncSession.referenceCues,
+                  mode: syncSession.mode,
+                  referenceLabel: syncSession.referenceLabel,
+              }
             : undefined;
         const settings = await this.settings.getAll();
         const subtitles = await this._parseSubtitles({
@@ -2179,8 +2258,62 @@ export default class Binding {
         return this._subtitleSyncSession?.mode;
     }
 
+    get subtitleSyncSource(): SubtitleSyncSource | undefined {
+        return this._subtitleSyncSession?.source;
+    }
+
+    get audioSyncListening(): boolean {
+        return this._audioSyncController.listening;
+    }
+
+    getSyncStatus(): SubtitleSyncStatusResponse {
+        return {
+            source: this._subtitleSyncSession?.source,
+            mode: this._subtitleSyncSession?.mode,
+            listening: this._audioSyncController.listening,
+            referenceLabel: this._subtitleSyncSession?.referenceLabel,
+        };
+    }
+
+    async startAudioSync(trackIndex?: number): Promise<void> {
+        if (this.subtitleController.subtitles.length === 0) return;
+        const targetTrack =
+            trackIndex ?? this._subtitleSyncSession?.track ?? this.subtitleController.subtitles[0]?.track ?? 0;
+        const started = await this._audioSyncController.start(targetTrack);
+        if (started) {
+            this.subtitleController.notification({
+                text: i18n.t('subtitleSync.audioListening'),
+                autoHideDuration: 4500,
+            });
+        }
+    }
+
+    cancelAudioSync({ notify = true }: { notify?: boolean } = {}): void {
+        if (!this._audioSyncController.listening) return;
+        this._audioSyncController.stop({ notify: true });
+        if (notify) {
+            this.subtitleController.notification({
+                text: i18n.t('subtitleSync.audioCancelled'),
+                autoHideDuration: 2500,
+            });
+        }
+    }
+
+    async toggleAudioSync(trackIndex?: number): Promise<void> {
+        if (this._audioSyncController.listening) {
+            this.cancelAudioSync({ notify: true });
+        } else {
+            await this.startAudioSync(trackIndex);
+        }
+    }
+
     resyncSubtitles(): void {
         if (!this._subtitleSyncSession) return;
+        if (this._subtitleSyncSession.source === 'audio') {
+            this.playbackEngine.subtitleOffsetChanged(0, { notifyPlayer: true });
+            void this.startAudioSync(this._subtitleSyncSession.track);
+            return;
+        }
         this._applySyncSessionMode(this._subtitleSyncSession.mode, { isResync: true });
     }
 
@@ -2188,7 +2321,15 @@ export default class Binding {
         if (!this._subtitleSyncSession) return;
         const current = this._subtitleSyncSession.mode;
         const nextMode: SubtitleSyncOverlayMode =
-            current === 'auto' ? 'constant' : current === 'constant' ? 'none' : 'auto';
+            this._subtitleSyncSession.source === 'audio'
+                ? current === 'none'
+                    ? 'constant'
+                    : 'none'
+                : current === 'auto'
+                  ? 'constant'
+                  : current === 'constant'
+                    ? 'none'
+                    : 'auto';
         this._subtitleSyncSession.mode = nextMode;
         this._applySyncSessionMode(nextMode, { isResync: false });
     }
@@ -2276,10 +2417,15 @@ export default class Binding {
         if (segments.length === 0 || this.subtitleController.subtitles.length === 0) return;
 
         if (sessionInput) {
+            if (sessionInput.source === 'subtitle') {
+                this._audioSyncController.stop({ notify: false });
+            }
             this._subtitleSyncSession = {
                 track: sessionInput.track,
+                source: sessionInput.source,
                 referenceCues: sessionInput.referenceCues,
                 mode: sessionInput.mode,
+                referenceLabel: sessionInput.referenceLabel,
             };
         }
 
@@ -2573,6 +2719,8 @@ export default class Binding {
         this._synced = false;
         this._syncedTimestamp = undefined;
         this._lastSyncedLocation = undefined;
+        this._audioSyncController.stop({ notify: false });
+        this._subtitleSyncSession = undefined;
         this.mobileVideoOverlayController.disposeOverlay();
     }
 

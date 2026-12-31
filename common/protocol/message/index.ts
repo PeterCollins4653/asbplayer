@@ -37,7 +37,13 @@ import type {
     IndexedSubtitleModel,
     AudioErrorCode,
 } from '@project/common/model';
-import type { AlignmentMode, AlignmentSegment, TimingCue } from '@project/common/subtitle-sync';
+import type {
+    AlignmentMode,
+    AlignmentSegment,
+    SubtitleSyncOverlayMode,
+    SubtitleSyncSource,
+    TimingCue,
+} from '@project/common/subtitle-sync';
 import type { AsbPlayerToVideoCommandV2 } from '@project/common/protocol/command';
 import type { LogLine, LogSnapshot } from '@project/common/log';
 import type {
@@ -652,7 +658,8 @@ export interface AnkiUiBridgeExportedMessage extends Message {
 
 export interface TrackSyncRequest {
     readonly targetTrackIndex: number;
-    readonly referenceTrack: ConfirmedVideoDataSubtitleTrack;
+    readonly source?: SubtitleSyncSource;
+    readonly referenceTrack?: ConfirmedVideoDataSubtitleTrack;
     readonly mode: AlignmentMode;
 }
 
@@ -694,6 +701,7 @@ export interface AlignTrackSubtitlesToVideoMessage extends Message {
     readonly segments: readonly AlignmentSegment[];
     readonly mode?: AlignmentMode;
     readonly referenceCues?: readonly TimingCue[];
+    readonly referenceLabel?: string;
 }
 
 export interface RestoreTrackTimingsToVideoMessage extends Message {
@@ -708,6 +716,22 @@ export interface ResyncSubtitlesMessage extends Message {
 
 export interface CycleSubtitleSyncModeMessage extends Message {
     readonly command: 'cycle-subtitle-sync-mode';
+}
+
+export interface ToggleAudioSyncMessage extends Message {
+    readonly command: 'toggle-audio-sync';
+    readonly track?: number;
+}
+
+export interface RequestSubtitleSyncStatusMessage extends Message {
+    readonly command: 'request-subtitle-sync-status';
+}
+
+export interface SubtitleSyncStatusResponse {
+    readonly source?: SubtitleSyncSource;
+    readonly mode?: SubtitleSyncOverlayMode;
+    readonly listening: boolean;
+    readonly referenceLabel?: string;
 }
 
 export interface VideoDataUiBridgeOpenFileMessage extends Message {

@@ -920,6 +920,25 @@
         "toastModeNone": "Sync mode: Off (original timing)",
         "toastResyncOff": "Offset reset to 0 (sync off)",
         "toastModeOffset": "Synced ({{mode}}): {{offset}} ({{percent}}% match)",
-        "toastModeSplit": "Synced ({{mode}}): {{count}} segments ({{first}} → {{last}}, {{percent}}% match)"
+        "toastModeSplit": "Synced ({{mode}}): {{count}} segments ({{first}} → {{last}}, {{percent}}% match)",
+        "audioReference": "Video audio (fallback — listens while playing)",
+        "audioReferenceHint": "Listens passively in the background while you watch, skips silent intros automatically, and snaps subtitles into sync once enough dialogue is heard.",
+        "startAudioSync": "Start audio sync",
+        "stopAudioSync": "Stop listening",
+        "audioListening": "Listening to video audio… keep watching; subtitles will sync once dialogue is heard",
+        "audioSyncedToast": "Synced from audio: {{offset}} ({{percent}}% match)",
+        "audioLowConfidence": "Audio sync: low confidence — try again during a clearer dialogue scene",
+        "audioCaptureError": "Audio sync unavailable: audio capture is blocked by DRM or CORS on this site",
+        "audioTimeout": "Audio sync timed out waiting for dialogue — try again during a dialogue scene",
+        "audioCancelled": "Audio sync cancelled",
+        "overlayAudioSyncTooltip": "Sync from video audio (fallback — listens while playing)",
+        "overlayAudioSyncStopTooltip": "Listening to video audio… click to cancel",
+        "overlayAudioResyncTooltip": "Re-sync from video audio & reset manual offset",
+        "overlayAudioModeConstantTooltip": "Audio sync: On — click to turn Off (original timing)",
+        "overlayAudioModeNoneTooltip": "Audio sync: Off (original timing) — click to turn On",
+        "modeShortOff": "Off",
+        "statusListening": "Currently listening to video audio… (you can switch to a subtitle reference anytime)",
+        "statusSubtitle": "Active sync: {{reference}} ({{mode}})",
+        "statusAudio": "Active sync: Video audio ({{mode}})"
     }
 }

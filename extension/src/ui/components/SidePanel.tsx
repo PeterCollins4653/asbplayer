@@ -19,9 +19,12 @@ import type {
     RequestDetectedSubtitleTracksMessage,
     RequestDetectedSubtitleTracksResponse,
     RequestSubtitlesMessage,
+    RequestSubtitleSyncStatusMessage,
     RestoreTrackTimingsToVideoMessage,
     ShowAnkiUiMessage,
+    SubtitleSyncStatusResponse,
     TimingCue,
+    ToggleAudioSyncMessage,
     TrackCueTimingSnapshot,
     VideoDataSubtitleTrack,
     VideoTabModel,
@@ -370,12 +373,38 @@ export default function SidePanel({
             track: number,
             segments: readonly AlignmentSegment[],
             mode?: AlignmentMode,
-            referenceCues?: readonly TimingCue[]
+            referenceCues?: readonly TimingCue[],
+            referenceLabel?: string
         ) => {
             if (syncedVideoTab === undefined) return;
             const command: AsbPlayerToVideoCommandV2<AlignTrackSubtitlesToVideoMessage> = {
                 sender: 'asbplayerv2',
-                message: { command: 'align-track-subtitles', track, segments, mode, referenceCues },
+                message: { command: 'align-track-subtitles', track, segments, mode, referenceCues, referenceLabel },
+                tabId: syncedVideoTab.id,
+                src: syncedVideoTab.src,
+            };
+            send(command);
+        },
+        [syncedVideoTab]
+    );
+
+    const handleRequestSyncStatus = useCallback(async (): Promise<SubtitleSyncStatusResponse | undefined> => {
+        if (syncedVideoTab === undefined) return undefined;
+        const command: AsbPlayerToVideoCommandV2<RequestSubtitleSyncStatusMessage> = {
+            sender: 'asbplayerv2',
+            message: { command: 'request-subtitle-sync-status' },
+            tabId: syncedVideoTab.id,
+            src: syncedVideoTab.src,
+        };
+        return request<SubtitleSyncStatusResponse>(command);
+    }, [syncedVideoTab]);
+
+    const handleToggleAudioSync = useCallback(
+        (track: number) => {
+            if (syncedVideoTab === undefined) return;
+            const command: AsbPlayerToVideoCommandV2<ToggleAudioSyncMessage> = {
+                sender: 'asbplayerv2',
+                message: { command: 'toggle-audio-sync', track },
                 tabId: syncedVideoTab.id,
                 src: syncedVideoTab.src,
             };
@@ -952,9 +981,11 @@ export default function SidePanel({
                                             subtitleFileNames={subtitleFileNames ?? []}
                                             subtitleReader={subtitleReader}
                                             onRequestDetectedTracks={handleRequestDetectedTracks}
+                                            onRequestSyncStatus={handleRequestSyncStatus}
                                             onFetchDetectedTrackCues={handleFetchDetectedTrackCues}
                                             onApplyAlignment={handleApplyTrackAlignment}
                                             onUndoAlignment={handleUndoTrackAlignment}
+                                            onToggleAudioSync={handleToggleAudioSync}
                                         />
                                     ) : undefined
                                 }

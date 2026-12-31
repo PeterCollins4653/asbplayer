@@ -920,6 +920,25 @@
         "toastModeNone": "동기화 모드: 꺼짐 (원본 타이밍 복원)",
         "toastResyncOff": "수동 오프셋 0으로 초기화 (동기화 꺼짐)",
         "toastModeOffset": "동기화 완료 ({{mode}}): {{offset}} ({{percent}}% 일치)",
-        "toastModeSplit": "동기화 완료 ({{mode}}): {{count}}개 구간 ({{first}} → {{last}}, {{percent}}% 일치)"
+        "toastModeSplit": "동기화 완료 ({{mode}}): {{count}}개 구간 ({{first}} → {{last}}, {{percent}}% 일치)",
+        "audioReference": "영상 오디오 (보조 — 재생 중 자동 감지)",
+        "audioReferenceHint": "영상을 시청하는 동안 백그라운드에서 자동으로 대사를 감지합니다. 무음 인트로를 건너뛰고 충분한 대사가 들리면 자동으로 싱크를 맞춥니다.",
+        "startAudioSync": "오디오 동기화 시작",
+        "stopAudioSync": "감지 중지",
+        "audioListening": "영상 오디오 감지 중… 계속 시청하시면 대사가 감지될 때 자동으로 싱크가 맞춰집니다",
+        "audioSyncedToast": "오디오 동기화 완료: {{offset}} ({{percent}}% 일치)",
+        "audioLowConfidence": "오디오 동기화 신뢰도가 낮습니다 — 대사가 명확한 장면에서 다시 시도해 보세요",
+        "audioCaptureError": "오디오 동기화 불가: 이 사이트는 DRM 또는 CORS로 오디오 캡처가 차단되어 있습니다",
+        "audioTimeout": "대사를 기다리다 오디오 동기화 시간이 초과되었습니다 — 대사 장면에서 다시 시도해 보세요",
+        "audioCancelled": "오디오 동기화 취소됨",
+        "overlayAudioSyncTooltip": "영상 오디오로 동기화 (보조 — 재생 중 자동 감지)",
+        "overlayAudioSyncStopTooltip": "영상 오디오 감지 중… 클릭하여 취소",
+        "overlayAudioResyncTooltip": "영상 오디오로 다시 동기화 및 수동 오프셋 초기화",
+        "overlayAudioModeConstantTooltip": "오디오 동기화: 켜짐 — 클릭하여 끄기 (원본 타이밍)",
+        "overlayAudioModeNoneTooltip": "오디오 동기화: 꺼짐 (원본 타이밍) — 클릭하여 켜기",
+        "modeShortOff": "꺼짐",
+        "statusListening": "현재 영상 오디오 감지 중… (언제든 기준 자막으로 전환할 수 있습니다)",
+        "statusSubtitle": "현재 동기화: {{reference}} ({{mode}})",
+        "statusAudio": "현재 동기화: 영상 오디오 ({{mode}})"
     }
 }

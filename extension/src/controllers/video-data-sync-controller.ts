@@ -806,15 +806,27 @@ export default class VideoDataSyncController {
             let trackAlignments: Record<number, readonly AlignmentSegment[]> | undefined;
             let alignmentResult: SubtitleAlignmentResult | undefined;
             let syncSession: SubtitleSyncSessionInput | undefined;
-            if (syncRequest !== undefined && tracks[syncRequest.targetTrackIndex]?.fileParts.length) {
+            const startAudioSyncAfterLoad =
+                syncRequest !== undefined &&
+                syncRequest.source === 'audio' &&
+                Boolean(tracks[syncRequest.targetTrackIndex]?.fileParts.length);
+
+            if (
+                syncRequest !== undefined &&
+                syncRequest.source !== 'audio' &&
+                syncRequest.referenceTrack !== undefined &&
+                tracks[syncRequest.targetTrackIndex]?.fileParts.length
+            ) {
                 const computed = await this._computeTrackAlignment(data, tracks, syncRequest, signal);
                 signal.throwIfAborted();
                 if (computed) {
                     alignmentResult = computed.result;
                     syncSession = {
                         track: syncRequest.targetTrackIndex,
+                        source: 'subtitle',
                         referenceCues: computed.referenceCues,
                         mode: syncRequest.mode,
+                        referenceLabel: syncRequest.referenceTrack.label,
                     };
                     if (alignmentResult.confidence > 0 && alignmentResult.segments.length > 0) {
                         trackAlignments = {
@@ -830,7 +842,9 @@ export default class VideoDataSyncController {
                 await this._syncSubtitles(tracks, signal, syncWithAsbplayerId, trackAlignments, syncSession);
             }
 
-            if (syncRequest !== undefined && alignmentResult !== undefined) {
+            if (startAudioSyncAfterLoad && syncRequest !== undefined) {
+                void this._context.startAudioSync(syncRequest.targetTrackIndex);
+            } else if (syncRequest !== undefined && alignmentResult !== undefined) {
                 this._showAlignmentNotification(alignmentResult);
             }
             return true;
@@ -926,12 +940,13 @@ export default class VideoDataSyncController {
     ): Promise<{ result: SubtitleAlignmentResult; referenceCues: TimingCue[] } | undefined> {
         try {
             const targetParts = loadedTracks[syncRequest.targetTrackIndex]?.fileParts;
-            if (!targetParts || targetParts.length === 0) return undefined;
+            const referenceTrack = syncRequest.referenceTrack;
+            if (!targetParts || targetParts.length === 0 || !referenceTrack) return undefined;
 
             const existingRefIndex = data.findIndex(
                 (track, idx) =>
                     idx !== syncRequest.targetTrackIndex &&
-                    track.id === syncRequest.referenceTrack.id &&
+                    track.id === referenceTrack.id &&
                     loadedTracks[idx]?.fileParts.length > 0
             );
 
@@ -939,7 +954,7 @@ export default class VideoDataSyncController {
             if (existingRefIndex >= 0) {
                 refParts = loadedTracks[existingRefIndex].fileParts;
             } else {
-                const ref = syncRequest.referenceTrack;
+                const ref = referenceTrack;
                 const refUrl = ref.url ?? (ref.file !== undefined ? URL.createObjectURL(ref.file) : undefined);
                 if (!refUrl || refUrl === '-') return undefined;
                 refParts = await this._subtitleFilePartsForUrl(
