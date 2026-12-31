@@ -69,13 +69,17 @@ jobs:
 
             - name: Sign Firefox extension via Mozilla AMO (Unlisted)
               id: sign
-              if: ${{ secrets.AMO_JWT_ISSUER != '' && secrets.AMO_JWT_SECRET != '' }}
               working-directory: ./extension
               env:
                   AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
                   AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
               run: |
                   set -euo pipefail
+                  if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
+                    echo "signed=false" >> "$GITHUB_OUTPUT"
+                    echo "AMO secrets not configured; skipping signing."
+                    exit 0
+                  fi
                   mkdir -p .output/signed
                   pnpm exec web-ext sign \
                     --channel=unlisted \
