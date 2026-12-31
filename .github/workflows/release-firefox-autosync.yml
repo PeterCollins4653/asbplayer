@@ -1,0 +1,135 @@
+name: Build & Sign Firefox Auto-Sync Release
+
+on:
+    workflow_dispatch:
+        inputs:
+            release_tag:
+                description: 'Release tag (leave blank to auto-generate v<version>-autosync)'
+                required: false
+                type: string
+                default: ''
+            version_override:
+                description: 'Optional manifest version override for AMO re-signing (e.g. 1.25.0.1)'
+                required: false
+                type: string
+                default: ''
+    push:
+        tags:
+            - 'v*-autosync*'
+
+permissions:
+    contents: write
+
+jobs:
+    build-and-release:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Setup Node.js and pnpm
+              uses: ./.github/actions/setup-node-pnpm
+
+            - name: Install dependencies
+              run: pnpm install --frozen-lockfile --filter @project/extension --filter @project/common --filter @project/client --filter @project/ffmpeg --filter loc
+
+            - name: Apply optional version override
+              if: ${{ inputs.version_override != '' }}
+              env:
+                  VERSION_OVERRIDE: ${{ inputs.version_override }}
+              run: |
+                  node -e '
+                    const fs = require("fs");
+                    const p = JSON.parse(fs.readFileSync("project.json", "utf8"));
+                    p.version = process.env.VERSION_OVERRIDE;
+                    fs.writeFileSync("project.json", JSON.stringify(p, null, 4) + "\n");
+                  '
+
+            - name: Run alignment tests
+              run: pnpm --filter @project/common exec vitest run subtitle-sync/align.test.ts ui/components/SubtitleSyncDialog.test.tsx
+
+            - name: Build Firefox extension and source archive
+              run: pnpm --filter @project/extension exec wxt zip -b firefox --sources
+
+            - name: Read release metadata
+              id: meta
+              run: |
+                  VERSION=$(jq -r '.version' project.json)
+                  TAG="${{ inputs.release_tag }}"
+                  if [ -z "$TAG" ]; then
+                    if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+                      TAG="${GITHUB_REF_NAME}"
+                    else
+                      TAG="v${VERSION}-autosync"
+                    fi
+                  fi
+                  echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+                  echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+                  echo "zip_file=extension/.output/asbplayer-extension-firefox-${VERSION}.zip" >> "$GITHUB_OUTPUT"
+                  echo "sources_file=extension/.output/asbplayer-${VERSION}-sources.zip" >> "$GITHUB_OUTPUT"
+
+            - name: Sign Firefox extension via Mozilla AMO (Unlisted)
+              id: sign
+              if: ${{ secrets.AMO_JWT_ISSUER != '' && secrets.AMO_JWT_SECRET != '' }}
+              working-directory: ./extension
+              env:
+                  AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+                  AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+              run: |
+                  set -euo pipefail
+                  mkdir -p .output/signed
+                  pnpm exec web-ext sign \
+                    --channel=unlisted \
+                    --no-input \
+                    --approval-timeout=900000 \
+                    --source-dir=.output/firefox-mv2 \
+                    --artifacts-dir=.output/signed \
+                    --api-key="$AMO_JWT_ISSUER" \
+                    --api-secret="$AMO_JWT_SECRET"
+                  XPI_PATH=$(ls -1 .output/signed/*.xpi | head -n 1)
+                  echo "xpi_file=extension/${XPI_PATH}" >> "$GITHUB_OUTPUT"
+                  echo "signed=true" >> "$GITHUB_OUTPUT"
+
+            - name: Publish GitHub Release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ steps.meta.outputs.tag }}
+                  VERSION: ${{ steps.meta.outputs.version }}
+                  ZIP_FILE: ${{ steps.meta.outputs.zip_file }}
+                  SOURCES_FILE: ${{ steps.meta.outputs.sources_file }}
+                  XPI_FILE: ${{ steps.sign.outputs.xpi_file }}
+                  SIGNED: ${{ steps.sign.outputs.signed }}
+              run: |
+                  set -euo pipefail
+                  ASSETS=("$ZIP_FILE" "$SOURCES_FILE")
+                  if [ "$SIGNED" = "true" ] && [ -n "$XPI_FILE" ]; then
+                    ASSETS=("$XPI_FILE" "${ASSETS[@]}")
+                    NOTES=$(cat <<EOF
+                  ## asbplayer (Auto-Sync) v${VERSION} for Firefox
+
+                  ### Install in Firefox
+                  Download the signed **\`.xpi\`** file below in Firefox (or drag and drop it onto a Firefox window) and click **Add**.
+
+                  ### Features included in this fork
+                  - Language-agnostic reference subtitle auto-sync (constant offset + automatic mid-episode cut/split alignment, 20ms precision, ±5 min range)
+                  - Built directly into the **Subtitle Track Selector** using tracks found via **Generic Subtitle Detection**
+                  - **Side Panel** Sync to Reference button with preview, confidence score, and one-click Undo
+                  EOF
+                  )
+                  else
+                    NOTES=$(cat <<EOF
+                  ## asbplayer (Auto-Sync) v${VERSION} for Firefox (Unsigned Build)
+
+                  > **Note:** \`AMO_JWT_ISSUER\` and \`AMO_JWT_SECRET\` repository secrets are not configured yet, so no signed \`.xpi\` was produced for this run.
+                  > Add those two secrets from https://addons.mozilla.org/developers/addon/api/key/ in **Settings → Secrets and variables → Actions** and re-run this workflow to publish a signed \`.xpi\` automatically.
+                  EOF
+                  )
+                  fi
+
+                  if gh release view "$TAG" >/dev/null 2>&1; then
+                    gh release edit "$TAG" --title "asbplayer (Auto-Sync) ${TAG}" --notes "$NOTES"
+                    gh release upload "$TAG" "${ASSETS[@]}" --clobber
+                  else
+                    gh release create "$TAG" "${ASSETS[@]}" \
+                      --title "asbplayer (Auto-Sync) ${TAG}" \
+                      --notes "$NOTES"
+                  fi
