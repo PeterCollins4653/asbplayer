@@ -39,11 +39,17 @@ import {
     cropAndResize,
     PostMineAction,
     PostMinePlayback,
+    shiftCueTiming,
     StartRecordingErrorCode,
     StopRecordingErrorCode,
     VideoDataUiOpenReason,
 } from '@project/common';
 import type {
+    AlignmentSegment,
+    AlignTrackSubtitlesToVideoMessage,
+    FetchDetectedSubtitleTrackCuesMessage,
+    RestoreTrackTimingsToVideoMessage,
+    TrackCueTimingSnapshot,
     SubtitleSourceMessage,
     SubtitleSourceToVideoMessage,
     AckMessage,
@@ -151,7 +157,7 @@ import { DefaultPageBindingBehavior } from '@project/extension/src/services/bind
 import type { PageBindingBehavior } from '@project/extension/src/services/binding-behaviors/page-binding-behavior';
 import { mediaSourceIdentity } from '@project/extension/src/pages/util';
 import { isFirefoxBuild } from '@project/extension/src/services/build-flags';
-import { send, request } from '@project/extension/src/services/messaging';
+import { send, request, errorReply } from '@project/extension/src/services/messaging';
 
 enum RecordingState {
     requested,
@@ -196,6 +202,7 @@ interface SubtitleSource {
     readonly tracks: LoadableSubtitleTrack[];
     settings: SubtitleParsingSettings;
     offset: number;
+    trackAlignments?: Record<number, readonly AlignmentSegment[]>;
 }
 
 export default class Binding {
@@ -1059,6 +1066,33 @@ export default class Binding {
                             subtitles: this.subtitleController.subtitles,
                             subtitleFileNames: this.subtitleController.subtitleFileNames ?? [],
                         });
+                        break;
+                    }
+                    case 'request-detected-subtitle-tracks': {
+                        sendResponse({
+                            tracks: this.videoDataSyncController.getDetectedSubtitleTracks(),
+                        });
+                        break;
+                    }
+                    case 'fetch-detected-subtitle-track-cues': {
+                        const fetchMessage = request.message as FetchDetectedSubtitleTrackCuesMessage;
+                        this.videoDataSyncController.fetchTrackCues(fetchMessage.track).then(
+                            (cues) => sendResponse({ cues }),
+                            (error) => {
+                                asbError('video/sync', 'Failed to fetch detected subtitle track cues:', error);
+                                sendResponse(errorReply(error));
+                            }
+                        );
+                        return true;
+                    }
+                    case 'align-track-subtitles': {
+                        const alignMessage = request.message as AlignTrackSubtitlesToVideoMessage;
+                        this.alignTrack(alignMessage.track, alignMessage.segments);
+                        break;
+                    }
+                    case 'restore-track-timings': {
+                        const restoreMessage = request.message as RestoreTrackTimingsToVideoMessage;
+                        this.restoreTrackTimings(restoreMessage.track, restoreMessage.timings);
                         break;
                     }
                     case 'request-playback-state': {
@@ -1936,7 +1970,15 @@ export default class Binding {
      */
     async loadSubtitles(
         tracks: LoadableSubtitleTrack[],
-        { syncWithAsbplayerId, signal }: { syncWithAsbplayerId?: string; signal?: AbortSignal } = {}
+        {
+            syncWithAsbplayerId,
+            signal,
+            trackAlignments,
+        }: {
+            syncWithAsbplayerId?: string;
+            signal?: AbortSignal;
+            trackAlignments?: Record<number, readonly AlignmentSegment[]>;
+        } = {}
     ) {
         this._subtitleSource = undefined;
         if (!signal) this.videoDataSyncController.cancelSubtitleLoad({ clearSubtitles: true });
@@ -1998,6 +2040,7 @@ export default class Binding {
                         convertNetflixRuby,
                     },
                     offset: this.playbackEngine.lastSubtitleOffset,
+                    trackAlignments,
                 };
                 const subtitles = await this._parseSubtitles(source);
 
@@ -2025,6 +2068,20 @@ export default class Binding {
                         return firstFilePart?.name ?? '';
                     })
                 );
+                if (trackAlignments && Object.keys(trackAlignments).length > 0) {
+                    send({
+                        sender: 'asbplayer-video',
+                        src: this._registeredVideoSrc,
+                        message: {
+                            command: 'subtitleSource',
+                            update: {
+                                type: 'snapshot',
+                                ...this.subtitleStream.sourceSnapshot(),
+                                offset: this.playbackEngine.currentSubtitleOffset,
+                            },
+                        } satisfies SubtitleSourceMessage,
+                    });
+                }
                 break;
             }
             case SubtitleListPreference.app:
@@ -2040,13 +2097,22 @@ export default class Binding {
         tracks: LoadableSubtitleTrack[],
         pending: readonly Pick<SubtitleSourceState, 'track' | 'loadId' | 'name'>[],
         signal: AbortSignal,
-        { isNewSource, syncWithAsbplayerId }: { isNewSource: boolean; syncWithAsbplayerId?: string }
+        {
+            isNewSource,
+            syncWithAsbplayerId,
+            trackAlignments,
+        }: {
+            isNewSource: boolean;
+            syncWithAsbplayerId?: string;
+            trackAlignments?: Record<number, readonly AlignmentSegment[]>;
+        }
     ): Promise<void> {
         const settings = await this.settings.getAll();
         const subtitles = await this._parseSubtitles({
             tracks,
             settings,
             offset: this.playbackEngine.lastSubtitleOffset,
+            trackAlignments,
         });
         signal.throwIfAborted();
         const source = new SubtitleStream();
@@ -2071,6 +2137,62 @@ export default class Binding {
         this.updateSubtitleSource({ type: 'snapshot', ...source.sourceSnapshot() }, { isNewSource });
     }
 
+    alignTrack(trackIndex: number, segments: readonly AlignmentSegment[]): void {
+        if (segments.length === 0 || this.subtitleController.subtitles.length === 0) return;
+
+        const currentOffset = this.playbackEngine.currentSubtitleOffset;
+        const updated = this.subtitleController.subtitles
+            .map((subtitle) => {
+                if (subtitle.track !== trackIndex) return subtitle;
+                const shifted = shiftCueTiming(subtitle.originalStart, subtitle.originalEnd, segments);
+                return {
+                    ...subtitle,
+                    originalStart: shifted.start,
+                    originalEnd: shifted.end,
+                    start: shifted.start + currentOffset,
+                    end: shifted.end + currentOffset,
+                };
+            })
+            .sort((a, b) => a.start - b.start || a.track - b.track)
+            .map((subtitle, index) => ({ ...subtitle, index }));
+
+        const subtitleFileNames = this.subtitleController.subtitleFileNames ?? [];
+        this.subtitleStream.replace(updated, subtitleFileNames);
+        this.updateSubtitleSource(
+            { type: 'snapshot', ...this.subtitleStream.sourceSnapshot() },
+            { isNewSource: false }
+        );
+    }
+
+    restoreTrackTimings(trackIndex: number, timings: readonly TrackCueTimingSnapshot[]): void {
+        if (this.subtitleController.subtitles.length === 0) return;
+
+        const currentOffset = this.playbackEngine.currentSubtitleOffset;
+        let trackCursor = 0;
+        const updated = this.subtitleController.subtitles
+            .map((subtitle) => {
+                if (subtitle.track !== trackIndex) return subtitle;
+                const snapshot = timings[trackCursor++];
+                if (snapshot === undefined) return subtitle;
+                return {
+                    ...subtitle,
+                    originalStart: snapshot.originalStart,
+                    originalEnd: snapshot.originalEnd,
+                    start: snapshot.originalStart + currentOffset,
+                    end: snapshot.originalEnd + currentOffset,
+                };
+            })
+            .sort((a, b) => a.start - b.start || a.track - b.track)
+            .map((subtitle, index) => ({ ...subtitle, index }));
+
+        const subtitleFileNames = this.subtitleController.subtitleFileNames ?? [];
+        this.subtitleStream.replace(updated, subtitleFileNames);
+        this.updateSubtitleSource(
+            { type: 'snapshot', ...this.subtitleStream.sourceSnapshot() },
+            { isNewSource: false }
+        );
+    }
+
     private async _parseSubtitles(source: SubtitleSource) {
         const settings = source.settings;
         const reader = new SubtitleReader({
@@ -2081,14 +2203,22 @@ export default class Binding {
             pgsParserWorkerFactory,
         });
         const subtitles = await reader.subtitles(source.tracks);
-        return subtitles.map((subtitle, index) => ({
-            ...subtitle,
-            start: subtitle.start + source.offset,
-            end: subtitle.end + source.offset,
-            originalStart: subtitle.start,
-            originalEnd: subtitle.end,
-            index,
-        }));
+        const aligned = subtitles.map((subtitle) => {
+            const segments = source.trackAlignments?.[subtitle.track];
+            const timing =
+                segments && segments.length > 0
+                    ? shiftCueTiming(subtitle.start, subtitle.end, segments)
+                    : { start: subtitle.start, end: subtitle.end };
+            return {
+                ...subtitle,
+                start: timing.start + source.offset,
+                end: timing.end + source.offset,
+                originalStart: timing.start,
+                originalEnd: timing.end,
+            };
+        });
+        aligned.sort((a, b) => a.start - b.start || a.track - b.track);
+        return aligned.map((subtitle, index) => ({ ...subtitle, index }));
     }
 
     private async _reloadSubtitles(source: SubtitleSource) {

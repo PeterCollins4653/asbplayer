@@ -47,7 +47,7 @@
             "artifact": "asbplayer-extension-chrome-{{version}}"
         },
         "firefox": {
-            "id": "{e4b27483-2e73-4762-b2ec-8d988a143a40}",
+            "id": "asbplayer-autosync@local.fork",
             "storeId": "asbplayer-language-learning",
             "storeUrl": "https://addons.mozilla.org/firefox/addon/asbplayer-language-learning",
             "artifact": "asbplayer-extension-firefox-{{version}}"

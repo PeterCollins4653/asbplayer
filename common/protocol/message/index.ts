@@ -23,6 +23,7 @@ import type {
     AudioTrackModel,
     AnkiUiSavedState,
     ConfirmedVideoDataSubtitleTrack,
+    VideoDataSubtitleTrack,
     PostMineAction,
     PlayMode,
     CardModel,
@@ -36,6 +37,7 @@ import type {
     IndexedSubtitleModel,
     AudioErrorCode,
 } from '@project/common/model';
+import type { AlignmentMode, AlignmentSegment, TimingCue } from '@project/common/subtitle-sync';
 import type { AsbPlayerToVideoCommandV2 } from '@project/common/protocol/command';
 import type { LogLine, LogSnapshot } from '@project/common/log';
 import type {
@@ -648,11 +650,54 @@ export interface AnkiUiBridgeExportedMessage extends Message {
     readonly mode: AnkiExportMode;
 }
 
+export interface TrackSyncRequest {
+    readonly targetTrackIndex: number;
+    readonly referenceTrack: ConfirmedVideoDataSubtitleTrack;
+    readonly mode: AlignmentMode;
+}
+
 export interface VideoDataUiBridgeConfirmMessage extends Message {
     readonly command: 'confirm';
     readonly data: ConfirmedVideoDataSubtitleTrack[];
     readonly shouldRememberTrackChoices: boolean;
     readonly syncWithAsbplayerId?: string;
+    readonly syncRequest?: TrackSyncRequest;
+}
+
+export interface RequestDetectedSubtitleTracksMessage extends Message {
+    readonly command: 'request-detected-subtitle-tracks';
+}
+
+export interface RequestDetectedSubtitleTracksResponse {
+    readonly tracks: VideoDataSubtitleTrack[];
+}
+
+export interface FetchDetectedSubtitleTrackCuesMessage extends Message {
+    readonly command: 'fetch-detected-subtitle-track-cues';
+    readonly track: VideoDataSubtitleTrack;
+}
+
+export interface FetchDetectedSubtitleTrackCuesResponse {
+    readonly cues: TimingCue[];
+}
+
+export interface TrackCueTimingSnapshot {
+    readonly start: number;
+    readonly end: number;
+    readonly originalStart: number;
+    readonly originalEnd: number;
+}
+
+export interface AlignTrackSubtitlesToVideoMessage extends Message {
+    readonly command: 'align-track-subtitles';
+    readonly track: number;
+    readonly segments: readonly AlignmentSegment[];
+}
+
+export interface RestoreTrackTimingsToVideoMessage extends Message {
+    readonly command: 'restore-track-timings';
+    readonly track: number;
+    readonly timings: readonly TrackCueTimingSnapshot[];
 }
 
 export interface VideoDataUiBridgeOpenFileMessage extends Message {

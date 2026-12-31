@@ -89,6 +89,8 @@ import { isMobile } from '@project/common/environment';
 import { enqueueUpdateAlert } from '@/services/update-alert';
 import RequestSubtitlesHandler from '@/handlers/asbplayerv2/request-subtitles-handler';
 import RequestCurrentSubtitleHandler from '@/handlers/asbplayerv2/request-current-subtitle-handler';
+import RequestDetectedSubtitleTracksHandler from '@/handlers/asbplayerv2/request-detected-subtitle-tracks-handler';
+import FetchDetectedSubtitleTrackCuesHandler from '@/handlers/asbplayerv2/fetch-detected-subtitle-track-cues-handler';
 import MobileOverlayForwarderHandler from '@/handlers/mobile-overlay/mobile-overlay-forwarder-handler';
 import RequestCopyHistoryHandler from '@/handlers/asbplayerv2/request-copy-history-handler';
 import DeleteCopyHistoryHandler from '@/handlers/asbplayerv2/delete-copy-history-handler';
@@ -237,6 +239,8 @@ export default defineBackground(() => {
         new LoadSubtitlesHandler(tabRegistry),
         new RequestSubtitlesHandler(),
         new RequestCurrentSubtitleHandler(),
+        new RequestDetectedSubtitleTracksHandler(),
+        new FetchDetectedSubtitleTrackCuesHandler(),
         new SaveTokenLocalHandler(),
         new RequestCopyHistoryHandler(copyHistoryRepository),
         new SaveCopyHistoryHandler(copyHistoryRepository),

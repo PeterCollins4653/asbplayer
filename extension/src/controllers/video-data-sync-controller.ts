@@ -3,15 +3,20 @@ import SubtitleReader from '@project/common/subtitle-reader/subtitle-reader';
 import { streamSubtitles } from '@project/extension/src/services/progressive-subtitles';
 import { pgsParserWorkerFactory } from '@project/extension/src/services/pgs-parser-worker-factory';
 import project from '@project/common/project';
-import { arrayEquals, emptySubtitleSlotId } from '@project/common/util';
+import { arrayEquals, emptySubtitleSlotId, formatAsSignedMs } from '@project/common/util';
 import { asbError, asbTrace } from '@project/common/log';
+import { alignSubtitles, VideoDataUiOpenReason } from '@project/common';
 import type {
     ActiveProfileMessage,
+    AlignmentSegment,
     ConfirmedVideoDataSubtitleTrack,
     OpenAsbplayerSettingsMessage,
     LoadableSubtitleTrack,
     SerializedSubtitleFile,
     SettingsUpdatedMessage,
+    SubtitleAlignmentResult,
+    TimingCue,
+    TrackSyncRequest,
     VideoData,
     VideoDataSubtitleTrack,
     VideoDataUiBridgeConfirmMessage,
@@ -21,7 +26,6 @@ import type {
     VideoDataUiModel,
     VideoToExtensionCommand,
 } from '@project/common';
-import { VideoDataUiOpenReason } from '@project/common';
 import type { AsbplayerSettings, SettingsProvider } from '@project/common/settings';
 import { base64ToBlob, bufferToBase64 } from '@project/common/util/base64';
 import type Binding from '@project/extension/src/services/binding';
@@ -206,6 +210,32 @@ export default class VideoDataSyncController {
 
     get openedLocation(): string | undefined {
         return this._openedLocation;
+    }
+
+    getDetectedSubtitleTracks(): VideoDataSubtitleTrack[] {
+        return (this._syncedData?.subtitles ?? []).filter(
+            (track) => track.id !== emptySubtitleSlotId && track.url !== '-' && !track.disabledReason
+        );
+    }
+
+    async fetchTrackCues(track: VideoDataSubtitleTrack): Promise<TimingCue[]> {
+        const controller = new AbortController();
+        const url = track.url ?? (track.file !== undefined ? URL.createObjectURL(track.file) : undefined);
+        if (!url || url === '-') {
+            return [];
+        }
+        const fileParts = await this._subtitleFilePartsForUrl(
+            track.label || 'reference',
+            track.language,
+            track.extension || 'srt',
+            url,
+            track.file !== undefined,
+            controller.signal
+        );
+        if (!fileParts || fileParts.length === 0) {
+            return [];
+        }
+        return this._parseSerializedFilePartsToCues(fileParts);
     }
 
     async requestSubtitles(request: RequestSubtitlesOptions) {
@@ -598,6 +628,7 @@ export default class VideoDataSyncController {
                         dataWasSynced = await this._syncDataArray(data, {
                             isNewSource: true,
                             syncWithAsbplayerId: confirmMessage.syncWithAsbplayerId,
+                            syncRequest: confirmMessage.syncRequest,
                         });
                     } else if ('openFile' === message.command) {
                         dataWasSynced = false;
@@ -737,10 +768,10 @@ export default class VideoDataSyncController {
 
     private async _syncDataArray(
         data: ConfirmedVideoDataSubtitleTrack[],
-        options: { isNewSource: boolean; syncWithAsbplayerId?: string }
+        options: { isNewSource: boolean; syncWithAsbplayerId?: string; syncRequest?: TrackSyncRequest }
     ) {
         const load = this._beginSubtitleLoad({ clearSubtitles: options.isNewSource });
-        const { syncWithAsbplayerId } = options;
+        const { syncWithAsbplayerId, syncRequest } = options;
         const { signal } = load.controller;
         const progressive = data.some((track) => track.progressive);
         try {
@@ -770,10 +801,27 @@ export default class VideoDataSyncController {
                 }
                 tracks.push({ fileParts });
             }
+
+            let trackAlignments: Record<number, readonly AlignmentSegment[]> | undefined;
+            let alignmentResult: SubtitleAlignmentResult | undefined;
+            if (syncRequest !== undefined && tracks[syncRequest.targetTrackIndex]?.fileParts.length) {
+                alignmentResult = await this._computeTrackAlignment(data, tracks, syncRequest, signal);
+                signal.throwIfAborted();
+                if (alignmentResult && alignmentResult.confidence > 0 && alignmentResult.segments.length > 0) {
+                    trackAlignments = {
+                        [syncRequest.targetTrackIndex]: alignmentResult.segments,
+                    };
+                }
+            }
+
             if (progressive) {
-                await this._startProgressiveSubtitles(data, tracks, load, options);
+                await this._startProgressiveSubtitles(data, tracks, load, { ...options, trackAlignments });
             } else {
-                await this._syncSubtitles(tracks, signal, syncWithAsbplayerId);
+                await this._syncSubtitles(tracks, signal, syncWithAsbplayerId, trackAlignments);
+            }
+
+            if (syncRequest !== undefined && alignmentResult !== undefined) {
+                this._showAlignmentNotification(alignmentResult);
             }
             return true;
         } catch (error) {
@@ -792,7 +840,11 @@ export default class VideoDataSyncController {
         selected: ConfirmedVideoDataSubtitleTrack[],
         serializedTracks: LoadableSubtitleTrack<SerializedSubtitleFile>[],
         load: SubtitleLoad,
-        options: { isNewSource: boolean; syncWithAsbplayerId?: string }
+        options: {
+            isNewSource: boolean;
+            syncWithAsbplayerId?: string;
+            trackAlignments?: Record<number, readonly AlignmentSegment[]>;
+        }
     ) {
         const { signal } = load.controller;
         const { syncWithAsbplayerId } = options;
@@ -841,6 +893,100 @@ export default class VideoDataSyncController {
         }
     }
 
+    private async _parseSerializedFilePartsToCues(fileParts: readonly SerializedSubtitleFile[]): Promise<TimingCue[]> {
+        const settings = this._subtitleParsingSettings ?? (await this._settings.getAll());
+        const reader = new SubtitleReader({
+            regexFilter: settings.subtitleRegexFilter,
+            regexFilterTextReplacement: settings.subtitleRegexFilterTextReplacement,
+            subtitleHtml: settings.subtitleHtml,
+            convertNetflixRuby: settings.convertNetflixRuby,
+            pgsParserWorkerFactory,
+        });
+        const files = fileParts.map((part) => new File([base64ToBlob(part.base64, 'text/plain')], part.name));
+        const nodes = await reader.subtitles([{ fileParts: files }]);
+        return nodes.map((node) => ({ start: node.start, end: node.end }));
+    }
+
+    private async _computeTrackAlignment(
+        data: readonly ConfirmedVideoDataSubtitleTrack[],
+        loadedTracks: readonly LoadableSubtitleTrack<SerializedSubtitleFile>[],
+        syncRequest: TrackSyncRequest,
+        signal: AbortSignal
+    ): Promise<SubtitleAlignmentResult | undefined> {
+        try {
+            const targetParts = loadedTracks[syncRequest.targetTrackIndex]?.fileParts;
+            if (!targetParts || targetParts.length === 0) return undefined;
+
+            const existingRefIndex = data.findIndex(
+                (track, idx) =>
+                    idx !== syncRequest.targetTrackIndex &&
+                    track.id === syncRequest.referenceTrack.id &&
+                    loadedTracks[idx]?.fileParts.length > 0
+            );
+
+            let refParts: SerializedSubtitleFile[] | undefined;
+            if (existingRefIndex >= 0) {
+                refParts = loadedTracks[existingRefIndex].fileParts;
+            } else {
+                const ref = syncRequest.referenceTrack;
+                const refUrl = ref.url ?? (ref.file !== undefined ? URL.createObjectURL(ref.file) : undefined);
+                if (!refUrl || refUrl === '-') return undefined;
+                refParts = await this._subtitleFilePartsForUrl(
+                    ref.name || ref.label,
+                    ref.language,
+                    ref.extension || 'srt',
+                    refUrl,
+                    ref.file !== undefined,
+                    signal
+                );
+            }
+
+            signal.throwIfAborted();
+            if (!refParts || refParts.length === 0) return undefined;
+
+            const [primaryCues, referenceCues] = await Promise.all([
+                this._parseSerializedFilePartsToCues(targetParts),
+                this._parseSerializedFilePartsToCues(refParts),
+            ]);
+            signal.throwIfAborted();
+
+            return alignSubtitles(primaryCues, referenceCues, { mode: syncRequest.mode });
+        } catch (error) {
+            if (!signal.aborted) {
+                asbError('subtitle/sync', 'Reference subtitle alignment failed:', error);
+            }
+            return undefined;
+        }
+    }
+
+    private _showAlignmentNotification(result: SubtitleAlignmentResult): void {
+        const confidencePct = Math.round(result.confidence * 100);
+        if (result.confidence <= 0 || result.segments.length === 0) {
+            this._context.subtitleController.notification({
+                text: i18n.t('subtitleSync.noMatch'),
+                autoHideDuration: 4500,
+            });
+            return;
+        }
+
+        const text = result.usedSplits
+            ? i18n.t('subtitleSync.toastSplit', {
+                  count: result.segments.length,
+                  first: formatAsSignedMs(result.segments[0].offsetMs),
+                  last: formatAsSignedMs(result.segments[result.segments.length - 1].offsetMs),
+                  percent: confidencePct,
+              })
+            : i18n.t('subtitleSync.toastOffset', {
+                  offset: formatAsSignedMs(result.offsetMs),
+                  percent: confidencePct,
+              });
+
+        this._context.subtitleController.notification({
+            text,
+            autoHideDuration: 4500,
+        });
+    }
+
     /**
      * Decodes and loads selected tracks, preserving group order and empty slots.
      * Each group's fileParts belong to one track, not separate tracks.
@@ -848,7 +994,8 @@ export default class VideoDataSyncController {
     private async _syncSubtitles(
         serializedTracks: LoadableSubtitleTrack<SerializedSubtitleFile>[],
         signal: AbortSignal,
-        syncWithAsbplayerId: string | undefined
+        syncWithAsbplayerId: string | undefined,
+        trackAlignments?: Record<number, readonly AlignmentSegment[]>
     ) {
         const tracks = await Promise.all(
             serializedTracks.map(async ({ fileParts }) => ({
@@ -874,7 +1021,7 @@ export default class VideoDataSyncController {
         }));
         try {
             signal.throwIfAborted();
-            await this._context.loadSubtitles(tracks, { signal, syncWithAsbplayerId });
+            await this._context.loadSubtitles(tracks, { signal, syncWithAsbplayerId, trackAlignments });
             asbTrace('subtitle/sync', 'Loaded retrieved subtitle files', {
                 fileCount,
                 totalBytes,

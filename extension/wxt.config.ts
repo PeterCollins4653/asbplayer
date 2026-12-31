@@ -107,7 +107,10 @@ export default defineConfig({
         const { version } = project;
         const isDev = mode === 'development';
         const title = extTitle(isDev);
-        const name = `${title}: Language-learning with subtitles`;
+        const name =
+            browser === 'firefox'
+                ? `${title} (Auto-Sync): Language-learning with subtitles`
+                : `${title}: Language-learning with subtitles`;
 
         let manifest: UserManifest = {
             name,
@@ -263,6 +266,9 @@ export default defineConfig({
                   }
                 : {
                       id: project.extension.firefox.id,
+                      data_collection_permissions: {
+                          required: ['none'],
+                      },
                   };
 
             manifest = {

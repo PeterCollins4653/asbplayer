@@ -2,8 +2,12 @@ import { asbError } from '@project/common/log';
 import { download } from '@project/common/util';
 import { MediaFragment } from '@project/common';
 import type {
+    AlignmentSegment,
+    AlignTrackSubtitlesToVideoMessage,
     AsbplayerInstance,
     Command,
+    FetchDetectedSubtitleTrackCuesMessage,
+    FetchDetectedSubtitleTrackCuesResponse,
     Message,
     OpenStatisticsOverlayMessage,
     AsbPlayerToTabCommand,
@@ -11,8 +15,14 @@ import type {
     CopyHistoryItem,
     ExtensionToVideoCommand,
     LoadSubtitlesMessage,
+    RequestDetectedSubtitleTracksMessage,
+    RequestDetectedSubtitleTracksResponse,
     RequestSubtitlesMessage,
+    RestoreTrackTimingsToVideoMessage,
     ShowAnkiUiMessage,
+    TimingCue,
+    TrackCueTimingSnapshot,
+    VideoDataSubtitleTrack,
     VideoTabModel,
     ExtensionToAsbPlayerCommand,
     CopySubtitleMessage,
@@ -62,12 +72,13 @@ import { mp3WorkerFactory } from '@project/extension/src/services/mp3-worker-fac
 import { pgsParserWorkerFactory } from '@project/extension/src/services/pgs-parser-worker-factory';
 import type { DictionaryProvider } from '@project/common/dictionary-db';
 import StatisticsDrawer from '@project/common/ui/components/StatisticsDrawer';
+import SubtitleSyncButton from '@project/common/ui/components/SubtitleSyncButton';
 import { useSidePanelRequestedLocation } from '@project/extension/src/ui/hooks/use-side-panel-requested-location';
 import { clearExtensionRequestedLocation } from '@/services/side-panel';
 import { uiTabRegistry } from '@project/extension/src/ui/hooks/use-media-id';
 import { createStatisticsPopup } from '@/services/statistics-util';
 import { docsUrl } from '@project/common/util/project';
-import { send, sendToTab, requestFromTab } from '@project/extension/src/services/messaging';
+import { send, sendToTab, request, requestFromTab } from '@project/extension/src/services/messaging';
 
 interface Props {
     dictionaryProvider: DictionaryProvider;
@@ -325,6 +336,61 @@ export default function SidePanel({
         };
         send(message);
     }, [currentTabId]);
+
+    const handleRequestDetectedTracks = useCallback(async (): Promise<VideoDataSubtitleTrack[]> => {
+        if (syncedVideoTab === undefined) return [];
+        const command: AsbPlayerToVideoCommandV2<RequestDetectedSubtitleTracksMessage> = {
+            sender: 'asbplayerv2',
+            message: { command: 'request-detected-subtitle-tracks' },
+            tabId: syncedVideoTab.id,
+            src: syncedVideoTab.src,
+        };
+        const response = await request<RequestDetectedSubtitleTracksResponse>(command);
+        return response?.tracks ?? [];
+    }, [syncedVideoTab]);
+
+    const handleFetchDetectedTrackCues = useCallback(
+        async (track: VideoDataSubtitleTrack): Promise<TimingCue[]> => {
+            if (syncedVideoTab === undefined) return [];
+            const command: AsbPlayerToVideoCommandV2<FetchDetectedSubtitleTrackCuesMessage> = {
+                sender: 'asbplayerv2',
+                message: { command: 'fetch-detected-subtitle-track-cues', track },
+                tabId: syncedVideoTab.id,
+                src: syncedVideoTab.src,
+            };
+            const response = await request<FetchDetectedSubtitleTrackCuesResponse>(command);
+            return response?.cues ?? [];
+        },
+        [syncedVideoTab]
+    );
+
+    const handleApplyTrackAlignment = useCallback(
+        (track: number, segments: readonly AlignmentSegment[]) => {
+            if (syncedVideoTab === undefined) return;
+            const command: AsbPlayerToVideoCommandV2<AlignTrackSubtitlesToVideoMessage> = {
+                sender: 'asbplayerv2',
+                message: { command: 'align-track-subtitles', track, segments },
+                tabId: syncedVideoTab.id,
+                src: syncedVideoTab.src,
+            };
+            send(command);
+        },
+        [syncedVideoTab]
+    );
+
+    const handleUndoTrackAlignment = useCallback(
+        (track: number, previousTimings: readonly TrackCueTimingSnapshot[]) => {
+            if (syncedVideoTab === undefined) return;
+            const command: AsbPlayerToVideoCommandV2<RestoreTrackTimingsToVideoMessage> = {
+                sender: 'asbplayerv2',
+                message: { command: 'restore-track-timings', track, timings: previousTimings },
+                tabId: syncedVideoTab.id,
+                src: syncedVideoTab.src,
+            };
+            send(command);
+        },
+        [syncedVideoTab]
+    );
 
     const handleDownloadSubtitles = useCallback(() => {
         if (!canDownloadSubtitles || subtitles === undefined) return;
@@ -873,6 +939,19 @@ export default function SidePanel({
                                 ref={topControlsRef}
                                 show={showTopControls}
                                 onLoadSubtitles={handleLoadSubtitles}
+                                subtitleSyncButton={
+                                    syncedVideoTab !== undefined && subtitles && subtitles.length > 0 ? (
+                                        <SubtitleSyncButton
+                                            subtitles={subtitles}
+                                            subtitleFileNames={subtitleFileNames ?? []}
+                                            subtitleReader={subtitleReader}
+                                            onRequestDetectedTracks={handleRequestDetectedTracks}
+                                            onFetchDetectedTrackCues={handleFetchDetectedTrackCues}
+                                            onApplyAlignment={handleApplyTrackAlignment}
+                                            onUndoAlignment={handleUndoTrackAlignment}
+                                        />
+                                    ) : undefined
+                                }
                                 canDownloadSubtitles={canDownloadSubtitles}
                                 onDownloadSubtitles={handleDownloadSubtitles}
                                 onDownloadSubtitleTimeline={handleDownloadSubtitleTimeline}

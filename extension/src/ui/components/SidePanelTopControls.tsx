@@ -15,7 +15,7 @@ import ListItemButton from '@mui/material/ListItemButton';
 import ListItemIcon from '@mui/material/ListItemIcon';
 import ListItemText from '@mui/material/ListItemText';
 import Popover from '@mui/material/Popover';
-import type { ForwardedRef } from 'react';
+import type { ForwardedRef, ReactNode } from 'react';
 import React, { useEffect, useState } from 'react';
 import Tooltip from '@project/common/ui/components/Tooltip';
 import { useTranslation } from 'react-i18next';
@@ -32,6 +32,7 @@ interface Props {
     miningHistoryCount: number;
     onShowStatistics: () => void;
     disableBulkExport?: boolean;
+    subtitleSyncButton?: ReactNode;
 }
 
 const SidePanelTopControls = React.forwardRef(function SidePanelTopControls(
@@ -47,6 +48,7 @@ const SidePanelTopControls = React.forwardRef(function SidePanelTopControls(
         miningHistoryCount,
         onShowStatistics,
         disableBulkExport,
+        subtitleSyncButton,
     }: Props,
     ref: ForwardedRef<HTMLDivElement>
 ) {
@@ -75,6 +77,7 @@ const SidePanelTopControls = React.forwardRef(function SidePanelTopControls(
                                 </IconButton>
                             </Tooltip>
                         </Grid>
+                        {subtitleSyncButton && <Grid item>{subtitleSyncButton}</Grid>}
                         {canDownloadSubtitles && (
                             <Grid item>
                                 <Tooltip title={t('action.downloadSubtitlesAsSrt')}>
