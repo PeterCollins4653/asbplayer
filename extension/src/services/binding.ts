@@ -58,6 +58,9 @@ import type {
     TimingCue,
     ToggleAudioSyncMessage,
     TrackCueTimingSnapshot,
+    VadDisposeSessionMessage,
+    VadInferPcmMessage,
+    VadInferPcmResponse,
     SubtitleSourceMessage,
     SubtitleSourceToVideoMessage,
     AckMessage,
@@ -358,6 +361,31 @@ export default class Binding {
                         start: s.unalignedStart ?? s.originalStart,
                         end: s.unalignedEnd ?? s.originalEnd,
                     })),
+            inferPcm: async (sessionId, pcmInt16Base64, reset) => {
+                const vadCommand: VideoToExtensionCommand<VadInferPcmMessage> = {
+                    sender: 'asbplayer-video',
+                    message: {
+                        command: 'vad-infer-pcm',
+                        sessionId,
+                        pcmInt16Base64,
+                        reset,
+                    },
+                    src: this._registeredVideoSrc,
+                };
+                const response = await request<VadInferPcmResponse>(vadCommand, { timeoutMs: 30_000 });
+                return response.probabilities;
+            },
+            disposeVadSession: (sessionId) => {
+                const disposeCommand: VideoToExtensionCommand<VadDisposeSessionMessage> = {
+                    sender: 'asbplayer-video',
+                    message: {
+                        command: 'vad-dispose-session',
+                        sessionId,
+                    },
+                    src: this._registeredVideoSrc,
+                };
+                send(disposeCommand);
+            },
             onComplete: (track, result, speechCues) => {
                 this.playbackEngine.subtitleOffsetChanged(0, { notifyPlayer: true });
                 this.alignTrack(track, result.segments, {

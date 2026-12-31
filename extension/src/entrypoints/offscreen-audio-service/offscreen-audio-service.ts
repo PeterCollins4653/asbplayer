@@ -9,6 +9,9 @@ import type {
     StartRecordingResponse,
     StopRecordingResponse,
     EncodeMp3InServiceWorkerMessage,
+    VadDisposeSessionMessage,
+    VadInferPcmMessage,
+    VadInferPcmResponse,
     AnimatedWebpCaptureRequest,
     ArmAnimatedWebpCaptureMessage,
     ArmAnimatedWebpCaptureResponse,
@@ -26,6 +29,7 @@ import {
 import { Mp3Encoder } from '@project/common/audio-clip';
 import { base64ToBlob, bufferToBase64 } from '@project/common/util/base64';
 import { mp3WorkerFactory } from '@/services/mp3-worker-factory';
+import { getSileroVadService } from '@/services/silero-vad-service';
 import { send, errorReply } from '@project/extension/src/services/messaging';
 
 configureExtensionLogProvider();
@@ -374,6 +378,26 @@ window.onload = async () => {
                             asbError('recording/encoding', error);
                             sendResponse(errorReply(error));
                         });
+                    return true;
+                }
+                case 'vad-infer-pcm': {
+                    const vadMessage = request.message as VadInferPcmMessage;
+                    getSileroVadService()
+                        .inferPcm(vadMessage.sessionId, vadMessage.pcmInt16Base64, vadMessage.reset)
+                        .then((probabilities) => {
+                            const response: VadInferPcmResponse = { probabilities };
+                            sendResponse(response);
+                        })
+                        .catch((error) => {
+                            asbError('subtitle/audio-sync', 'Offscreen Silero VAD inference failed:', error);
+                            sendResponse(errorReply(error));
+                        });
+                    return true;
+                }
+                case 'vad-dispose-session': {
+                    const disposeMessage = request.message as VadDisposeSessionMessage;
+                    getSileroVadService().disposeSession(disposeMessage.sessionId);
+                    sendResponse();
                     return true;
                 }
             }

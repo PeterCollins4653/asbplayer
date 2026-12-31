@@ -1,24 +1,25 @@
 minimumReleaseAge: 720
 
 packages:
-    - 'client'
-    - 'common'
-    - 'external-api'
-    - 'extension'
-    - 'ffmpeg'
-    - 'docs'
-    - 'scripts/loc'
+  - 'client'
+  - 'common'
+  - 'external-api'
+  - 'extension'
+  - 'ffmpeg'
+  - 'docs'
+  - 'scripts/loc'
 
 catalog:
-    typescript: ^5.8.3
+  typescript: ^5.8.3
 
 patchedDependencies:
-    'lamejs@1.2.0': patches/lamejs-npm-1.2.0-b0315d05aa.patch
-    'lunr-languages@1.24.0': 'patches/lunr-languages@1.24.0.patch'
-    'xml-naming@0.3.1': patches/xml-naming@0.3.1.patch
+  'lamejs@1.2.0': patches/lamejs-npm-1.2.0-b0315d05aa.patch
+  'lunr-languages@1.24.0': 'patches/lunr-languages@1.24.0.patch'
+  'xml-naming@0.3.1': patches/xml-naming@0.3.1.patch
 
 allowBuilds:
-    core-js: true
-    core-js-pure: true
-    esbuild: true
-    unrs-resolver: true
+  core-js: true
+  core-js-pure: true
+  esbuild: true
+  protobufjs: false
+  unrs-resolver: true

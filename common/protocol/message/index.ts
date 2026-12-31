@@ -734,6 +734,22 @@ export interface SubtitleSyncStatusResponse {
     readonly referenceLabel?: string;
 }
 
+export interface VadInferPcmMessage extends Message {
+    readonly command: 'vad-infer-pcm';
+    readonly sessionId: string;
+    readonly pcmInt16Base64: string;
+    readonly reset?: boolean;
+}
+
+export interface VadInferPcmResponse {
+    readonly probabilities: number[];
+}
+
+export interface VadDisposeSessionMessage extends Message {
+    readonly command: 'vad-dispose-session';
+    readonly sessionId: string;
+}
+
 export interface VideoDataUiBridgeOpenFileMessage extends Message {
     readonly command: 'openFile';
     readonly subtitles: SerializedSubtitleFile[];
