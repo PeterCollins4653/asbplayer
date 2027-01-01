@@ -1,140 +1,176 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
     alignSubtitlesToSpeechProbabilities,
+    alignSubtitlesToVadEnvelope,
     isAudioAlignmentStable,
-    speechProbabilitiesToCues,
 } from '@project/common/subtitle-sync/audio-vad';
 import type { SpeechProbabilityFrame } from '@project/common/subtitle-sync/audio-vad';
+import {
+    SILERO_VAD_CHUNK_SAMPLES,
+    SILERO_VAD_FRAME_MS,
+    SILERO_VAD_SAMPLE_RATE,
+    SileroVad,
+} from '@project/common/subtitle-sync/silero-vad';
 import type { TimingCue } from '@project/common/subtitle-sync/align';
 
-function makeDenseDramaCues(count: number, offsetMs = 0, seed = 2026): TimingCue[] {
-    let state = seed >>> 0;
-    const nextRand = () => {
-        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-        return state / 0xffffffff;
+function mulberry32(seed: number): () => number {
+    let a = seed >>> 0;
+    return () => {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
+}
 
+function dialogue(seed: number, count = 220): TimingCue[] {
+    const rand = mulberry32(seed);
+    let time = 8_000;
     const cues: TimingCue[] = [];
-    let t = 5_000;
     for (let i = 0; i < count; i++) {
-        // Realistic K-drama dialogue: tight gaps (0.3s - 2.6s) and varied line durations (1.0s - 3.2s)
-        const gap = 300 + Math.floor(nextRand() * 2_300);
-        const duration = 1_000 + Math.floor(nextRand() * 2_200);
-        t += gap;
-        cues.push({ start: t + offsetMs, end: t + duration + offsetMs });
-        t += duration;
+        time += Math.floor(1_500 + rand() * 5_000);
+        cues.push({ start: time, end: time + Math.floor(800 + rand() * 2_000) });
     }
     return cues;
 }
 
-/** Synthesizes noisy Silero-like 32 ms speech probabilities from ground-truth dialogue intervals. */
-function makeSileroProbs(
-    trueDialogue: readonly TimingCue[],
-    startMs: number,
-    endMs: number,
-    options: { noiseSeed?: number; bgmNoise?: number } = {}
-): SpeechProbabilityFrame[] {
-    let state = (options.noiseSeed ?? 77) >>> 0;
-    const nextRand = () => {
-        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-        return state / 0xffffffff;
-    };
-    const bgmNoise = options.bgmNoise ?? 0.08;
-    const frames: SpeechProbabilityFrame[] = [];
-
-    for (let t = startMs; t < endMs; t += 32) {
-        const inSpeech = trueDialogue.some((c) => t >= c.start && t < c.end);
-        const prob = inSpeech
-            ? Math.max(0.55, Math.min(0.99, 0.88 + (nextRand() - 0.5) * 0.25))
-            : Math.max(0.01, Math.min(0.3, bgmNoise * nextRand()));
-        frames.push({ timeMs: t, probability: prob });
+function vadFromCues(
+    cues: readonly TimingCue[],
+    windowStartMs: number,
+    durationSec = 90,
+    offsetMs = 0,
+    seed = 11
+): Float32Array {
+    const rand = mulberry32(seed);
+    const frames = Math.floor((durationSec * 1000) / SILERO_VAD_FRAME_MS);
+    const probs = new Float32Array(frames);
+    for (let i = 0; i < frames; i++) {
+        probs[i] = rand() * 0.12;
     }
-    return frames;
+    for (const cue of cues) {
+        const start = cue.start + offsetMs - windowStartMs;
+        const end = cue.end + offsetMs - windowStartMs;
+        const from = Math.max(0, Math.floor(start / SILERO_VAD_FRAME_MS));
+        const to = Math.min(frames, Math.floor(end / SILERO_VAD_FRAME_MS));
+        for (let i = from; i < to; i++) {
+            probs[i] = Math.min(0.99, 0.72 + rand() * 0.25);
+        }
+    }
+    return probs;
 }
 
-describe('Silero VAD continuous Pearson correlator', () => {
-    it('recovers exact offset in the middle of a dense 400-cue drama episode without false locks', () => {
-        const primary = makeDenseDramaCues(400, 0);
-        // True dialogue is +8,420 ms ahead of the subtitle file
-        const trueDialogue = makeDenseDramaCues(400, 8_420);
+function loadBundledSileroVad(): SileroVad {
+    const assetPath = path.resolve(__dirname, '../../extension/public/vad/silero_vad_16k.bin');
+    const buf = fs.readFileSync(assetPath);
+    return SileroVad.fromBuffer(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+}
 
-        // Jump right into the middle of the episode (~10 min in) and listen for 30s
-        const midStart = 600_000;
-        const probs = makeSileroProbs(trueDialogue, midStart, midStart + 30_000);
-
-        const evalResult = alignSubtitlesToSpeechProbabilities(primary, probs);
-
-        expect(evalResult.ready).toBe(true);
-        expect(evalResult.metrics.isUniqueMatch).toBe(true);
-        expect(evalResult.metrics.zScore).toBeGreaterThan(4.0);
-        expect(evalResult.metrics.margin).toBeGreaterThan(0.15);
-        expect(Math.abs(evalResult.result.offsetMs - 8_420)).toBeLessThanOrEqual(40);
+describe('Pure-TS Silero VAD v6.3 & Chimahon PR #288 AudioSubtitleAligner', () => {
+    it('aligns positive and negative offsets up to ±2.5 min within ±64 ms', () => {
+        const cues = dialogue(42);
+        const windowStart = 300_000;
+        for (const offset of [-124_000, -18_500, 0, 12_300, 142_000]) {
+            const vad = vadFromCues(cues, windowStart, 90, offset);
+            const evaluation = alignSubtitlesToVadEnvelope(cues, vad, windowStart);
+            expect(evaluation.metrics.isConfidentMatch).toBe(true);
+            expect(Math.abs(evaluation.result.offsetMs - offset)).toBeLessThanOrEqual(64);
+        }
     });
 
-    it('recovers negative offsets in a different mid-episode dialogue scene', () => {
-        const primary = makeDenseDramaCues(400, 14_360);
-        const trueDialogue = makeDenseDramaCues(400, 0);
+    it('handles partial overlap edges, duplicate ASS cues, and corrupt 999-hour timestamps safely', () => {
+        const base = dialogue(55);
+        const messy: TimingCue[] = [...base, ...base, { start: 3_596_400_000, end: 3_596_402_000 }];
 
-        const midStart = 850_000;
-        const probs = makeSileroProbs(trueDialogue, midStart, midStart + 32_000);
+        const startVad = vadFromCues(base, 0, 90, 25_000);
+        const startEval = alignSubtitlesToVadEnvelope(messy, startVad, 0);
+        expect(startEval.metrics.isConfidentMatch).toBe(true);
+        expect(Math.abs(startEval.result.offsetMs - 25_000)).toBeLessThanOrEqual(64);
 
-        const evalResult = alignSubtitlesToSpeechProbabilities(primary, probs);
-
-        expect(evalResult.ready).toBe(true);
-        expect(evalResult.metrics.isUniqueMatch).toBe(true);
-        expect(Math.abs(evalResult.result.offsetMs - -14_360)).toBeLessThanOrEqual(40);
+        const endWindow = base[base.length - 1].end - 75_000;
+        const endVad = vadFromCues(base, endWindow, 90, -10_000);
+        const endEval = alignSubtitlesToVadEnvelope(messy, endVad, endWindow);
+        expect(endEval.metrics.isConfidentMatch).toBe(true);
+        expect(Math.abs(endEval.result.offsetMs - -10_000)).toBeLessThanOrEqual(64);
     });
 
-    it('recovers large +135s recap offsets via Tier 2 wide fallback', () => {
-        const primary = makeDenseDramaCues(400, 0);
-        const trueDialogue = makeDenseDramaCues(400, 135_000);
+    it('rejects silence, constant music, sparse cues, and unrelated episodes', () => {
+        const cues = dialogue(7);
+        const windowStart = 120_000;
+        const frames = Math.floor((90 * 1000) / SILERO_VAD_FRAME_MS);
 
-        const midStart = 500_000;
-        const probs = makeSileroProbs(trueDialogue, midStart, midStart + 35_000);
+        const silent = new Float32Array(frames).fill(0.02);
+        expect(alignSubtitlesToVadEnvelope(cues, silent, windowStart).metrics.isConfidentMatch).toBe(false);
 
-        const evalResult = alignSubtitlesToSpeechProbabilities(primary, probs);
+        const constantMusic = new Float32Array(frames).fill(0.95);
+        expect(alignSubtitlesToVadEnvelope(cues, constantMusic, windowStart).metrics.isConfidentMatch).toBe(false);
 
-        expect(evalResult.ready).toBe(true);
-        expect(evalResult.metrics.isUniqueMatch).toBe(true);
-        expect(Math.abs(evalResult.result.offsetMs - 135_000)).toBeLessThanOrEqual(40);
+        expect(
+            alignSubtitlesToVadEnvelope(cues.slice(0, 4), vadFromCues(cues, windowStart), windowStart).metrics
+                .isConfidentMatch
+        ).toBe(false);
+
+        const unrelated = vadFromCues(dialogue(999), windowStart);
+        expect(alignSubtitlesToVadEnvelope(cues, unrelated, windowStart).metrics.isConfidentMatch).toBe(false);
     });
 
-    it('refuses to lock onto unrelated audio (prevents mid-episode false matches)', () => {
-        const primary = makeDenseDramaCues(400, 0, 100);
-        // Completely different episode's dialogue timeline
-        const unrelatedDialogue = makeDenseDramaCues(400, 0, 9999);
+    it('aligns streaming SpeechProbabilityFrame windows and checks stability', () => {
+        const cues = dialogue(88);
+        const windowStart = 240_000;
+        const offset = 14_720;
+        const vad = vadFromCues(cues, windowStart, 45, offset, 21);
 
-        const probs = makeSileroProbs(unrelatedDialogue, 400_000, 435_000);
-        const evalResult = alignSubtitlesToSpeechProbabilities(primary, probs);
-
-        expect(evalResult.ready).toBe(true);
-        expect(evalResult.metrics.isUniqueMatch).toBe(false);
-        expect(evalResult.result.confidence).toBe(0);
-    });
-
-    it('waits until both speech and non-speech pauses are observed before correlating', () => {
-        const primary = makeDenseDramaCues(200, 0);
-        // Pure wall of continuous speech with zero pauses
-        const wallFrames: SpeechProbabilityFrame[] = [];
-        for (let t = 0; t < 20_000; t += 32) {
-            wallFrames.push({ timeMs: t, probability: 0.95 });
+        const frames: SpeechProbabilityFrame[] = [];
+        for (let i = 0; i < vad.length; i++) {
+            frames.push({ timeMs: windowStart + i * SILERO_VAD_FRAME_MS, probability: vad[i] });
         }
 
-        const evalResult = alignSubtitlesToSpeechProbabilities(primary, wallFrames);
-        expect(evalResult.ready).toBe(false);
+        const eval1 = alignSubtitlesToSpeechProbabilities(cues, frames.slice(0, Math.floor(frames.length * 0.85)));
+        const eval2 = alignSubtitlesToSpeechProbabilities(cues, frames);
+        expect(eval1.metrics.isConfidentMatch).toBe(true);
+        expect(eval2.metrics.isConfidentMatch).toBe(true);
+        expect(isAudioAlignmentStable(eval1, eval2)).toBe(true);
+        expect(Math.abs(eval2.result.offsetMs - offset)).toBeLessThanOrEqual(64);
     });
 
-    it('converts probability frames to cues and validates stability across consecutive checks', () => {
-        const primary = makeDenseDramaCues(300, 0);
-        const trueDialogue = makeDenseDramaCues(300, 4_200);
-        const probs1 = makeSileroProbs(trueDialogue, 300_000, 325_000);
-        const probs2 = makeSileroProbs(trueDialogue, 300_000, 330_000);
+    it('matches official snakers4/silero-vad v6.3 silero_vad.onnx on formant speech and matches streaming sessions', () => {
+        const vad = loadBundledSileroVad();
 
-        const cues = speechProbabilitiesToCues(probs1);
-        expect(cues.length).toBeGreaterThanOrEqual(5);
+        const pcm = new Int16Array(32 * SILERO_VAD_CHUNK_SAMPLES);
+        for (let f = 8; f < 24; f++) {
+            for (let i = 0; i < SILERO_VAD_CHUNK_SAMPLES; i++) {
+                const t = (f * SILERO_VAD_CHUNK_SAMPLES + i) / SILERO_VAD_SAMPLE_RATE;
+                const env = Math.sin((Math.PI * (f - 8 + i / SILERO_VAD_CHUNK_SAMPLES)) / 16.0);
+                const sig =
+                    0.25 * Math.sin(2 * Math.PI * 180 * t) +
+                    0.18 * Math.sin(2 * Math.PI * 520 * t) +
+                    0.12 * Math.sin(2 * Math.PI * 1240 * t) +
+                    0.06 * Math.sin(2 * Math.PI * 2400 * t);
+                pcm[f * SILERO_VAD_CHUNK_SAMPLES + i] = Math.round(sig * env * 32767.0);
+            }
+        }
 
-        const e1 = alignSubtitlesToSpeechProbabilities(primary, probs1);
-        const e2 = alignSubtitlesToSpeechProbabilities(primary, probs2);
-        expect(isAudioAlignmentStable(e1, e2)).toBe(true);
+        const probs = vad.score(pcm);
+        expect(probs.length).toBe(32);
+        // Verified against official snakers4/silero-vad v6.3 silero_vad.onnx (Chimahon PR #288 golden values)
+        expect(probs[0]).toBeLessThan(0.05);
+        expect(probs[7]).toBeLessThan(0.05);
+        expect(probs[8]).toBeCloseTo(0.71152, 3);
+        expect(probs[9]).toBeCloseTo(0.8897, 3);
+        expect(probs[30]).toBeLessThan(0.05);
+
+        // Verify streaming 16-frame batches produce identical output to full-clip batch scoring
+        const session = vad.createSession();
+        const batch1 = session.scoreInt16(pcm.subarray(0, 16 * SILERO_VAD_CHUNK_SAMPLES));
+        const batch2 = session.scoreInt16(pcm.subarray(16 * SILERO_VAD_CHUNK_SAMPLES));
+        for (let i = 0; i < 16; i++) {
+            expect(batch1[i]).toBeCloseTo(probs[i], 5);
+            expect(batch2[i]).toBeCloseTo(probs[16 + i], 5);
+        }
+
+        // Rejects corrupt weight streams
+        expect(() => SileroVad.fromBuffer(new Uint8Array([1, 2, 3]))).toThrow();
     });
 });

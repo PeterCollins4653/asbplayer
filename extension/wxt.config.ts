@@ -10,9 +10,6 @@ const commonAssets = [
     { srcDir: path.resolve(__dirname, '../common/assets'), destDir: 'assets' },
 ];
 
-const ortWasmFiles = ['ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm'];
-const ortDistDir = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist');
-
 const moveToPublicAssets = (srcPath: string, destPath: string, files: ResolvedPublicFile[]) => {
     const srcFiles = fs.readdirSync(srcPath);
     for (const file of srcFiles) {
@@ -89,19 +86,10 @@ export default defineConfig({
             for (const { srcDir, destDir } of commonAssets) {
                 moveToPublicAssets(srcDir, destDir, files);
             }
-            for (const file of ortWasmFiles) {
-                files.push({
-                    absoluteSrc: path.resolve(ortDistDir, file),
-                    relativeDest: `vad/${file}`,
-                });
-            }
         },
         'prepare:publicPaths': (wxt: Wxt, paths: PublicPathEntry[]) => {
             for (const { srcDir, destDir } of commonAssets) {
                 addToPublicPathsType(srcDir, destDir, paths);
-            }
-            for (const file of ortWasmFiles) {
-                paths.push(`vad/${file}`);
             }
             paths.push('content-scripts/video.css');
         },
@@ -134,9 +122,6 @@ export default defineConfig({
                 '16': 'icon/icon16.png',
                 '48': 'icon/icon48.png',
                 '128': 'icon/icon128.png',
-            },
-            content_security_policy: {
-                extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
             },
             web_accessible_resources: [
                 {

@@ -1,19 +1,14 @@
-import * as ort from 'onnxruntime-web/wasm';
+import { SileroVad } from '@project/common/subtitle-sync';
+import type { SileroVadSession } from '@project/common/subtitle-sync';
 
-const SAMPLE_RATE = 16000;
-const FRAME_SAMPLES = 512; // 32 ms at 16 kHz
-const CONTEXT_SAMPLES = 64; // Mandatory 64-sample rolling context tail for Silero VAD v5
-const WINDOW_SAMPLES = FRAME_SAMPLES + CONTEXT_SAMPLES; // 576 samples
-const STATE_SIZE = 2 * 1 * 128; // [2, 1, 128] LSTM state
 const SESSION_TTL_MS = 5 * 60_000;
 
-interface VadSessionState {
-    state: Float32Array;
-    context: Float32Array;
+interface VadSessionEntry {
+    readonly session: SileroVadSession;
     lastUsedAt: number;
 }
 
-function decodeBase64Int16ToFloat32(base64: string): Float32Array {
+function decodeBase64ToInt16(base64: string): Int16Array {
     const binary = atob(base64);
     const byteLength = binary.length;
     const sampleCount = Math.floor(byteLength / 2);
@@ -22,49 +17,40 @@ function decodeBase64Int16ToFloat32(base64: string): Float32Array {
         bytes[i] = binary.charCodeAt(i);
     }
     const view = new DataView(bytes.buffer, bytes.byteOffset, sampleCount * 2);
-    const out = new Float32Array(sampleCount);
+    const out = new Int16Array(sampleCount);
     for (let i = 0; i < sampleCount; i++) {
-        out[i] = view.getInt16(i * 2, true) / 32768;
+        out[i] = view.getInt16(i * 2, true);
     }
     return out;
 }
 
+/**
+ * Pure-TypeScript 16 kHz Silero VAD v6.3 service backed by bundled `silero_vad_16k.bin`
+ * (~888 KiB compressed, zero WASM/ONNX dependencies). Runs directly in `background.ts`
+ * on both Firefox MV2 and Chrome MV3.
+ */
 export class SileroVadService {
-    private _sessionPromise?: Promise<ort.InferenceSession>;
-    private readonly _sessions = new Map<string, VadSessionState>();
-    private readonly _srTensor = new ort.Tensor('int64', BigInt64Array.from([BigInt(SAMPLE_RATE)]), [1]);
-    // ONNX Runtime WASM single-threaded sessions reject concurrent run() calls ("Session already started"),
-    // so serialize inference across tabs through a lightweight queue.
-    private _inferenceQueue: Promise<unknown> = Promise.resolve();
+    private _vadPromise?: Promise<SileroVad>;
+    private readonly _sessions = new Map<string, VadSessionEntry>();
 
-    private _getSession(): Promise<ort.InferenceSession> {
-        if (!this._sessionPromise) {
-            this._sessionPromise = this._createSession().catch((error) => {
-                this._sessionPromise = undefined;
+    private _getVad(): Promise<SileroVad> {
+        if (!this._vadPromise) {
+            this._vadPromise = this._loadVad().catch((error) => {
+                this._vadPromise = undefined;
                 throw error;
             });
         }
-        return this._sessionPromise;
+        return this._vadPromise;
     }
 
-    private async _createSession(): Promise<ort.InferenceSession> {
-        ort.env.wasm.numThreads = 1;
-        ort.env.wasm.simd = true;
-        ort.env.wasm.proxy = false;
-        // WXT resolves public paths via browser.runtime.getURL; cast because '/vad/' is a directory prefix.
-        ort.env.wasm.wasmPaths = browser.runtime.getURL('/vad/' as any);
-
-        const modelUrl = browser.runtime.getURL('/vad/silero_vad.onnx');
+    private async _loadVad(): Promise<SileroVad> {
+        const modelUrl = browser.runtime.getURL('/vad/silero_vad_16k.bin');
         const response = await fetch(modelUrl);
         if (!response.ok) {
-            throw new Error(`Failed to fetch Silero VAD model (${response.status})`);
+            throw new Error(`Failed to fetch Silero VAD v6.3 weights (${response.status})`);
         }
-        const modelBuffer = await response.arrayBuffer();
-
-        return ort.InferenceSession.create(modelBuffer, {
-            executionProviders: ['wasm'],
-            graphOptimizationLevel: 'all',
-        });
+        const buffer = await response.arrayBuffer();
+        return SileroVad.fromBuffer(buffer);
     }
 
     private _pruneStaleSessions(now: number): void {
@@ -75,81 +61,26 @@ export class SileroVadService {
         }
     }
 
-    private _getOrCreateSessionState(sessionId: string, reset?: boolean): VadSessionState {
+    async inferPcm(sessionId: string, pcmInt16Base64: string, reset?: boolean): Promise<number[]> {
+        const pcm16 = decodeBase64ToInt16(pcmInt16Base64);
+        const vad = await this._getVad();
+
         const now = Date.now();
         this._pruneStaleSessions(now);
 
         let entry = this._sessions.get(sessionId);
-        if (!entry || reset) {
-            entry = {
-                state: new Float32Array(STATE_SIZE),
-                context: new Float32Array(CONTEXT_SAMPLES),
-                lastUsedAt: now,
-            };
+        if (!entry) {
+            entry = { session: vad.createSession(), lastUsedAt: now };
             this._sessions.set(sessionId, entry);
         } else {
+            if (reset) {
+                entry.session.reset();
+            }
             entry.lastUsedAt = now;
         }
-        return entry;
-    }
 
-    inferPcm(sessionId: string, pcmInt16Base64: string, reset?: boolean): Promise<number[]> {
-        const task = this._inferenceQueue.then(() => this._runInference(sessionId, pcmInt16Base64, reset));
-        // Keep the queue alive even if an individual call rejects.
-        this._inferenceQueue = task.then(
-            () => undefined,
-            () => undefined
-        );
-        return task;
-    }
-
-    private async _runInference(sessionId: string, pcmInt16Base64: string, reset?: boolean): Promise<number[]> {
-        const pcm = decodeBase64Int16ToFloat32(pcmInt16Base64);
-        const frameCount = Math.floor(pcm.length / FRAME_SAMPLES);
-        if (frameCount === 0) {
-            if (reset) {
-                this._getOrCreateSessionState(sessionId, true);
-            }
-            return [];
-        }
-
-        const session = await this._getSession();
-        const sessionState = this._getOrCreateSessionState(sessionId, reset);
-        const probabilities: number[] = new Array(frameCount);
-        const inputBuffer = new Float32Array(WINDOW_SAMPLES);
-
-        for (let i = 0; i < frameCount; i++) {
-            const offset = i * FRAME_SAMPLES;
-            inputBuffer.set(sessionState.context, 0);
-            inputBuffer.set(pcm.subarray(offset, offset + FRAME_SAMPLES), CONTEXT_SAMPLES);
-
-            const inputTensor = new ort.Tensor('float32', inputBuffer, [1, WINDOW_SAMPLES]);
-            const stateTensor = new ort.Tensor('float32', sessionState.state, [2, 1, 128]);
-            const outputs = await session.run({
-                input: inputTensor,
-                state: stateTensor,
-                sr: this._srTensor,
-            });
-
-            const outData = outputs.output?.data as Float32Array | undefined;
-            const rawProb = outData && outData.length > 0 ? outData[0] : 0;
-            probabilities[i] = Number.isFinite(rawProb) ? Math.max(0, Math.min(1, rawProb)) : 0;
-
-            const nextStateTensor = outputs.stateN ?? outputs.state;
-            if (nextStateTensor?.data) {
-                sessionState.state = new Float32Array(nextStateTensor.data as Float32Array);
-            }
-
-            sessionState.context.set(inputBuffer.subarray(WINDOW_SAMPLES - CONTEXT_SAMPLES));
-            sessionState.lastUsedAt = Date.now();
-
-            inputTensor.dispose?.();
-            stateTensor.dispose?.();
-            outputs.output?.dispose?.();
-            nextStateTensor?.dispose?.();
-        }
-
-        return probabilities;
+        const probs = entry.session.scoreInt16(pcm16);
+        return Array.from(probs);
     }
 
     disposeSession(sessionId: string): void {

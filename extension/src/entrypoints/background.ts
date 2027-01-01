@@ -100,7 +100,6 @@ import SaveCopyHistoryHandler from '@/handlers/asbplayerv2/save-copy-history-han
 import PageConfigHandler from '@/handlers/asbplayerv2/page-config-handler';
 import EncodeMp3Handler from '@/handlers/video/encode-mp3-handler';
 import { VadDisposeSessionHandler, VadInferPcmHandler } from '@/handlers/video/vad-inference-handler';
-import { AsrPrepareModelHandler, AsrTranscribeUtteranceHandler } from '@/handlers/video/asr-transcribe-handler';
 import EnableMediaCorsHandler from '@/handlers/video/enable-media-cors-handler';
 import {
     AudioSyncTabCaptureRegistry,
@@ -245,8 +244,6 @@ export default defineBackground(() => {
         new EncodeMp3Handler(),
         new VadInferPcmHandler(),
         new VadDisposeSessionHandler(),
-        new AsrPrepareModelHandler(),
-        new AsrTranscribeUtteranceHandler(),
         new EnableMediaCorsHandler(),
         new StartAudioSyncTabCaptureHandler(audioSyncTabCaptureRegistry),
         new StopAudioSyncTabCaptureHandler(audioSyncTabCaptureRegistry),
