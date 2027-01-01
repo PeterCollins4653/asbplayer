@@ -45,7 +45,7 @@ jobs:
                   '
 
             - name: Run alignment tests
-              run: pnpm --filter @project/common exec vitest run subtitle-sync/align.test.ts subtitle-sync/audio-vad.test.ts ui/components/SubtitleSyncDialog.test.tsx
+              run: pnpm --filter @project/common exec vitest run subtitle-sync/align.test.ts subtitle-sync/audio-vad.test.ts subtitle-sync/phonetic-align.test.ts ui/components/SubtitleSyncDialog.test.tsx
 
             - name: Build Firefox extension and source archive
               run: pnpm --filter @project/extension exec wxt zip -b firefox --sources
@@ -131,8 +131,8 @@ jobs:
 
                   ### Features included in this fork
                   - Language-agnostic reference subtitle auto-sync (constant offset + automatic mid-episode cut/split alignment, 20ms precision, ±5 min range)
-                  - **Pure-TypeScript Silero VAD v6.3 Audio Fallback Sync** (ported from Chimahon PR #288 — ~888 KiB compressed MIT weights, zero WASM/ONNX dependencies, zero model downloads, works in any language!) — scores live 16 kHz speech envelopes and aligns subtitles across `±3 minutes` with zero-mean Pearson correlation, Z-score (`≥ 4.5`), and relative peak-margin (`≥ 1.25`) gating
-                  - **Automatic Cross-Origin & DRM Audio Capture Recovery** — hardened Firefox audio capture (auto-resumed AudioContext, fresh stream on SPA episode changes, raw unmuted tap, and automatic tab-scoped CORS unblocking for cross-origin CDN videos like KissKH) plus automatic Chrome `tabCapture` fallback for CORS and DRM sites
+                  - **Hybrid Audio Fallback Sync (Moonshine ASR + Pure-TS Silero VAD v6.3)** — locks in **5–12 s** (1–2 sentences!) across unlimited offsets for Korean & English using on-demand cached `moonshine-tiny` + Korean Phonological Jamo Smith-Waterman + RANSAC + `±20 ms` Silero onset snap, backed by pure-TypeScript Silero VAD v6.3 (~888 KiB) + Chimahon PR #288's aligner for all other languages and offline fallback
+                  - **Automatic Cross-Origin & DRM Audio Capture Recovery** — hardened Firefox audio capture (continuous glitch-free PCM, auto-resumed AudioContext, fresh stream on SPA episode changes, and automatic tab-scoped CORS unblocking for cross-origin CDN videos like KissKH) plus automatic Chrome `tabCapture` fallback for CORS and DRM sites
                   - Built directly into the **Subtitle Track Selector** using tracks found via **Generic Subtitle Detection** (or Video audio fallback)
                   - **On-video overlay bar controls** for one-click **Re-sync** (resets manual offset to 0) and **Mode Toggle** (\`Auto: offset + cuts\` ↔ \`Constant offset\` ↔ \`Off\`, or Audio Sync fallback controls)
                   - **Side Panel** Sync to Reference dialog with live active-method status, preview, confidence score, method swapping, and one-click Undo
