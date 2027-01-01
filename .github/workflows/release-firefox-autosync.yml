@@ -132,6 +132,7 @@ jobs:
                   ### Features included in this fork
                   - Language-agnostic reference subtitle auto-sync (constant offset + automatic mid-episode cut/split alignment, 20ms precision, ±5 min range)
                   - **Semantic-Phonetic Audio Fallback Sync (Moonshine Korean ASR + Silero VAD v5)** — listens to 1–2 spoken sentences (~5–12 s), transcribes Korean locally in WASM (`moonshine-tiny-ko`, cached on first use), matches spoken phonemes against the entire subtitle file (unlimited offset range!) via Korean Phonological Jamo Smith-Waterman + RANSAC consensus, and snaps to `±20 ms` with Silero speech onsets
+                  - **Automatic Cross-Origin & DRM Audio Capture Recovery** — hardened Firefox audio capture (auto-resumed AudioContext, fresh stream on SPA episode changes, raw unmuted tap, and automatic tab-scoped CORS unblocking for cross-origin CDN videos like KissKH) plus automatic Chrome `tabCapture` fallback for CORS and DRM sites
                   - Built directly into the **Subtitle Track Selector** using tracks found via **Generic Subtitle Detection** (or Video audio fallback)
                   - **On-video overlay bar controls** for one-click **Re-sync** (resets manual offset to 0) and **Mode Toggle** (\`Auto: offset + cuts\` ↔ \`Constant offset\` ↔ \`Off\`, or Audio Sync fallback controls)
                   - **Side Panel** Sync to Reference dialog with live active-method status, preview, confidence score, method swapping, and one-click Undo

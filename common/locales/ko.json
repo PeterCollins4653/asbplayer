@@ -941,6 +941,9 @@
         "statusSubtitle": "현재 동기화: {{reference}} ({{mode}})",
         "statusAudio": "현재 동기화: 영상 오디오 ({{mode}})",
         "audioDownloadingModel": "음성 인식 모델 다운로드 중 (최초 1회)… {{percent}}%",
-        "audioConfirmingSpeech": "대사 인식됨 (\"{{snippet}}\") — 싱크 확인 중…"
+        "audioConfirmingSpeech": "대사 인식됨 (\"{{snippet}}\") — 싱크 확인 중…",
+        "audioSilentError": "오디오 싱크에서 소리만 감지되지 않았습니다 — 영상이 음소거 상태가 아닌지 확인하거나 이 사이트에서 DRM/CORS로 차단되었을 수 있습니다",
+        "audioVadError": "오디오 싱크 엔진 오류 — 다시 시도해 주세요",
+        "audioCorsRecovering": "싱크를 위해 교차 출처 영상 오디오 차단을 해제하는 중…"
     }
 }

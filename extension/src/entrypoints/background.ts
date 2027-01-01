@@ -101,6 +101,13 @@ import PageConfigHandler from '@/handlers/asbplayerv2/page-config-handler';
 import EncodeMp3Handler from '@/handlers/video/encode-mp3-handler';
 import { VadDisposeSessionHandler, VadInferPcmHandler } from '@/handlers/video/vad-inference-handler';
 import { AsrPrepareModelHandler, AsrTranscribeUtteranceHandler } from '@/handlers/video/asr-transcribe-handler';
+import EnableMediaCorsHandler from '@/handlers/video/enable-media-cors-handler';
+import {
+    AudioSyncTabCaptureRegistry,
+    AudioSyncTabPcmBatchHandler,
+    StartAudioSyncTabCaptureHandler,
+    StopAudioSyncTabCaptureHandler,
+} from '@/handlers/video/audio-sync-tab-capture-handler';
 import { defaultDictionaryCachePipelines } from '@project/common/dictionary-db';
 import { DictionaryDB } from '@project/common/dictionary-db/dictionary-db';
 import DictionaryHandler from '@/handlers/dictionary/dictionary-handler';
@@ -195,6 +202,7 @@ export default defineBackground(() => {
     const imageCapturer = new ImageCapturer(settings);
     const copyHistoryRepository = new ExtensionCopyHistoryRepository(settings, tabRegistry);
     const cardPublisher = new CardPublisher(settings, copyHistoryRepository);
+    const audioSyncTabCaptureRegistry = new AudioSyncTabCaptureRegistry();
     const dictionaryDB = new DictionaryDB(settings, defaultDictionaryCachePipelines);
     const externalConnectionCoordinator = new ExternalConnectionCoordinator({
         globalStateProvider,
@@ -239,6 +247,10 @@ export default defineBackground(() => {
         new VadDisposeSessionHandler(),
         new AsrPrepareModelHandler(),
         new AsrTranscribeUtteranceHandler(),
+        new EnableMediaCorsHandler(),
+        new StartAudioSyncTabCaptureHandler(audioSyncTabCaptureRegistry),
+        new StopAudioSyncTabCaptureHandler(audioSyncTabCaptureRegistry),
+        new AudioSyncTabPcmBatchHandler(audioSyncTabCaptureRegistry),
         new DictionaryHandler(dictionaryDB, tabRegistry),
         new VideoDisappearedHandler(tabRegistry),
         new RequestingActiveTabPermissionHandler(),

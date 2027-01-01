@@ -13,6 +13,10 @@ import type {
     AsrPrepareModelMessage,
     AsrTranscribeUtteranceMessage,
     AsrTranscribeUtteranceResponse,
+    AudioSyncTabPcmBatchMessage,
+    StartAudioSyncTabCaptureMessage,
+    StartAudioSyncTabCaptureResponse,
+    StopAudioSyncTabCaptureMessage,
     VadDisposeSessionMessage,
     VadInferPcmMessage,
     VadInferPcmResponse,
@@ -40,6 +44,87 @@ import { send, errorReply } from '@project/extension/src/services/messaging';
 configureExtensionLogProvider();
 
 const audioRecorder = new AudioRecorder();
+
+interface ActiveTabSyncTap {
+    readonly sessionId: string;
+    readonly stream: MediaStream;
+    readonly audioContext: AudioContext;
+    readonly sourceNode: MediaStreamAudioSourceNode;
+    readonly processorNode: ScriptProcessorNode;
+    readonly muteGain: GainNode;
+}
+
+let activeTabSyncTap: ActiveTabSyncTap | undefined;
+
+const stopActiveTabSyncTap = () => {
+    const tap = activeTabSyncTap;
+    activeTabSyncTap = undefined;
+    if (!tap) return;
+    tap.processorNode.onaudioprocess = null;
+    try {
+        tap.processorNode.disconnect();
+    } catch {
+        // ignore
+    }
+    try {
+        tap.sourceNode.disconnect();
+    } catch {
+        // ignore
+    }
+    try {
+        tap.muteGain.disconnect();
+    } catch {
+        // ignore
+    }
+    for (const track of tap.stream.getTracks()) {
+        try {
+            track.stop();
+        } catch {
+            // ignore
+        }
+    }
+    void tap.audioContext.close().catch(() => undefined);
+};
+
+const downsampleTo16k = (input: Float32Array, fromRate: number): Float32Array => {
+    const toRate = 16000;
+    if (fromRate === toRate || input.length === 0) return input;
+    const ratio = fromRate / toRate;
+    const outLen = Math.max(1, Math.floor(input.length / ratio));
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+        const start = i * ratio;
+        const end = Math.min(input.length, (i + 1) * ratio);
+        const sIdx = Math.floor(start);
+        const eIdx = Math.min(input.length - 1, Math.floor(end));
+        let sum = 0;
+        let weight = 0;
+        for (let j = sIdx; j <= eIdx; j++) {
+            const w = Math.min(end, j + 1) - Math.max(start, j);
+            if (w > 0) {
+                sum += input[j] * w;
+                weight += w;
+            }
+        }
+        out[i] = weight > 0 ? sum / weight : 0;
+    }
+    return out;
+};
+
+const encodeFloat32ToInt16Base64 = (samples: Float32Array): string => {
+    const bytes = new Uint8Array(samples.length * 2);
+    const view = new DataView(bytes.buffer);
+    for (let i = 0; i < samples.length; i++) {
+        const c = samples[i] < -1 ? -1 : samples[i] > 1 ? 1 : samples[i];
+        view.setInt16(i * 2, c < 0 ? Math.round(c * 32768) : Math.round(c * 32767), true);
+    }
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.length)));
+    }
+    return btoa(binary);
+};
 
 const _encodeMp3 = async (base64: string) => {
     const blob = await (await fetch('data:audio/webm;base64,' + base64)).blob();
@@ -425,12 +510,95 @@ window.onload = async () => {
                         });
                     return true;
                 }
+                case 'start-audio-sync-tab-capture': {
+                    const startMsg = request.message as StartAudioSyncTabCaptureMessage;
+                    stopActiveTabSyncTap();
+                    if (!startMsg.streamId) {
+                        const res: StartAudioSyncTabCaptureResponse = { started: false, error: 'Missing streamId' };
+                        sendResponse(res);
+                        return true;
+                    }
+                    _stream(startMsg.streamId)
+                        .then(async (stream) => {
+                            const audioContext = new AudioContext();
+                            if (audioContext.state === 'suspended') {
+                                await audioContext.resume().catch(() => undefined);
+                            }
+                            const sourceNode = audioContext.createMediaStreamSource(stream);
+                            // Keep tab audio audible to the user while tabCapture is active
+                            sourceNode.connect(audioContext.destination);
+
+                            const processorNode = audioContext.createScriptProcessor(4096, 1, 1);
+                            const muteGain = audioContext.createGain();
+                            muteGain.gain.value = 0;
+                            sourceNode.connect(processorNode);
+                            processorNode.connect(muteGain);
+                            muteGain.connect(audioContext.destination);
+
+                            const sessionId = startMsg.sessionId;
+                            const batchSize = 16 * 512; // 512 ms at 16 kHz
+                            let accum: number[] = [];
+
+                            processorNode.onaudioprocess = (event: AudioProcessingEvent) => {
+                                if (activeTabSyncTap?.sessionId !== sessionId) return;
+                                const raw = event.inputBuffer.getChannelData(0);
+                                const pcm16k = downsampleTo16k(raw, audioContext.sampleRate);
+                                for (let i = 0; i < pcm16k.length; i++) {
+                                    accum.push(pcm16k[i]);
+                                }
+                                while (accum.length >= batchSize) {
+                                    const slice = Float32Array.from(accum.slice(0, batchSize));
+                                    accum = accum.slice(batchSize);
+                                    const batchCmd: OffscreenDocumentToExtensionCommand<AudioSyncTabPcmBatchMessage> = {
+                                        sender: 'asbplayer-offscreen-document',
+                                        message: {
+                                            command: 'audio-sync-tab-pcm-batch',
+                                            sessionId,
+                                            pcmInt16Base64: encodeFloat32ToInt16Base64(slice),
+                                            durationMs: 512,
+                                        },
+                                    };
+                                    send(batchCmd);
+                                }
+                            };
+
+                            activeTabSyncTap = {
+                                sessionId,
+                                stream,
+                                audioContext,
+                                sourceNode,
+                                processorNode,
+                                muteGain,
+                            };
+
+                            const res: StartAudioSyncTabCaptureResponse = { started: true };
+                            sendResponse(res);
+                        })
+                        .catch((error) => {
+                            asbError('subtitle/audio-sync', 'Offscreen tabCapture audio sync failed:', error);
+                            const res: StartAudioSyncTabCaptureResponse = {
+                                started: false,
+                                error: error instanceof Error ? error.message : String(error),
+                            };
+                            sendResponse(res);
+                        });
+                    return true;
+                }
+                case 'stop-audio-sync-tab-capture': {
+                    const stopMsg = request.message as StopAudioSyncTabCaptureMessage;
+                    if (activeTabSyncTap?.sessionId === stopMsg.sessionId) {
+                        stopActiveTabSyncTap();
+                    }
+                    sendResponse();
+                    return true;
+                }
             }
         }
     };
     browser.runtime.onMessage.addListener(listener);
 
     window.addEventListener('beforeunload', () => {
+        stopActiveTabSyncTap();
         browser.runtime.onMessage.removeListener(listener);
     });
 };

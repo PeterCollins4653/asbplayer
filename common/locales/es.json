@@ -941,6 +941,9 @@
         "statusSubtitle": "Active sync: {{reference}} ({{mode}})",
         "statusAudio": "Active sync: Video audio ({{mode}})",
         "audioDownloadingModel": "Downloading speech model (one-time)… {{percent}}%",
-        "audioConfirmingSpeech": "Heard dialogue (\"{{snippet}}\") — confirming sync…"
+        "audioConfirmingSpeech": "Heard dialogue (\"{{snippet}}\") — confirming sync…",
+        "audioSilentError": "Audio sync heard only silence — check that the video isn't muted, or DRM/CORS may be blocking capture on this site",
+        "audioVadError": "Audio sync engine error — please try again",
+        "audioCorsRecovering": "Unblocking cross-origin video audio for sync…"
     }
 }

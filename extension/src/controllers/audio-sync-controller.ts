@@ -20,15 +20,20 @@ import type { AsrModelStatusResponse } from '@project/common';
 import { asbError } from '@project/common/log';
 import { v4 as uuidv4 } from 'uuid';
 
-export type AudioSyncErrorReason = 'capture_blocked' | 'silent_stream' | 'no_match' | 'timeout';
+export type AudioSyncErrorReason = 'capture_blocked' | 'silent_stream' | 'vad_error' | 'no_match' | 'timeout';
 
 export type AudioSyncProgress =
     | { readonly kind: 'downloading'; readonly progressPct: number }
+    | { readonly kind: 'recovering_cors' }
     | { readonly kind: 'listening' }
     | { readonly kind: 'confirming'; readonly snippet?: string };
 
 export interface AudioSyncCallbacks {
     readonly captureStream: () => Promise<MediaStream>;
+    readonly resetCapturedStream?: () => void;
+    readonly enableMediaCors?: (pageOrigin: string) => Promise<boolean>;
+    readonly startTabCapture?: (sessionId: string) => Promise<boolean>;
+    readonly stopTabCapture?: (sessionId: string) => void;
     readonly getPrimaryCues: (track: number) => TextTimingCue[];
     readonly inferPcm: (sessionId: string, pcmInt16Base64: string, reset?: boolean) => Promise<number[]>;
     readonly disposeVadSession: (sessionId: string) => void;
@@ -51,8 +56,10 @@ const EVAL_INTERVAL_MS = 5_000;
 const MAX_ROLLING_FRAMES = 2812;
 /** Rolling 16-second PCM frame ring for Silero utterance slicing (~500 frames). */
 const MAX_AUDIO_RING_FRAMES = 500;
-/** 5 seconds of consecutive digital-zero PCM indicates DRM-silenced or muted capture. */
-const SILENT_CHECK_MS = 5_000;
+/** Advancing-media silence window before attempting CORS / tabCapture recovery. */
+const RECOVERY_SILENT_CHECK_MS = 3_500;
+/** Advancing-media silence window before giving up with silent_stream (avoids false fails on studio intros). */
+const SAME_ORIGIN_SILENT_CHECK_MS = 12_000;
 const DIGITAL_SILENCE_PEAK = 1e-5;
 const MAX_PENDING_VAD_BATCHES = 6;
 const MAX_PENDING_ASR_CLIPS = 2;
@@ -100,6 +107,22 @@ function encodeFloat32ToInt16Base64(samples: Float32Array): string {
     return btoa(binary);
 }
 
+function decodeBase64Int16ToFloat32(base64: string): Float32Array {
+    const binary = atob(base64);
+    const byteLength = binary.length;
+    const sampleCount = Math.floor(byteLength / 2);
+    const bytes = new Uint8Array(byteLength);
+    for (let i = 0; i < byteLength; i++) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, sampleCount * 2);
+    const out = new Float32Array(sampleCount);
+    for (let i = 0; i < sampleCount; i++) {
+        out[i] = view.getInt16(i * 2, true) / 32768;
+    }
+    return out;
+}
+
 /**
  * Anti-aliased area-averaging decimator from native browser hardware rate (e.g. 48 kHz / 44.1 kHz)
  * down to 16 kHz. Prevents high-frequency music/cymbals from aliasing into the speech band.
@@ -110,7 +133,6 @@ function downsampleAntiAliased(input: Float32Array, fromRate: number, toRate: nu
     }
     const ratio = fromRate / toRate;
     if (ratio < 1) {
-        // Rare upsampling case: simple linear interpolation
         const outLen = Math.max(1, Math.floor(input.length / ratio));
         const out = new Float32Array(outLen);
         for (let i = 0; i < outLen; i++) {
@@ -177,6 +199,16 @@ function normalizeUtterancePcm(samples: Float32Array): Float32Array {
     return out;
 }
 
+function isCrossOriginHttpMedia(video: HTMLMediaElement): boolean {
+    const src = video.currentSrc || video.src;
+    if (!src || !/^https?:\/\//i.test(src)) return false;
+    try {
+        return new URL(src).origin !== window.location.origin;
+    } catch {
+        return false;
+    }
+}
+
 export default class AudioSyncController {
     private readonly _video: HTMLMediaElement;
     private readonly _callbacks: AudioSyncCallbacks;
@@ -191,6 +223,9 @@ export default class AudioSyncController {
     private _muteGain?: GainNode;
     private _seekListener?: () => void;
     private _modelPollTimer?: ReturnType<typeof setTimeout>;
+    private _usingTabCapture = false;
+    private _recoveryAttempted = false;
+    private _recovering = false;
 
     private _language: SubtitleAsrLanguage = 'other';
     private _phoneticIndex?: SubtitlePhoneticIndex;
@@ -217,7 +252,7 @@ export default class AudioSyncController {
     private _trailingSilenceFrames = 0;
     private _msSinceLastUtterance = 0;
 
-    // Smooth AGC tracker for Silero VAD on low-volume Firefox streams
+    // Smooth AGC tracker for Silero VAD on low-volume streams
     private _agcRms = 0.08;
 
     private _frames: SpeechProbabilityFrame[] = [];
@@ -253,97 +288,45 @@ export default class AudioSyncController {
             return false;
         }
 
-        let stream: MediaStream;
-        try {
-            stream = await this._callbacks.captureStream();
-        } catch (error) {
-            asbError('subtitle/audio-sync', 'Failed to capture video audio stream:', error);
-            this._callbacks.onError('capture_blocked');
-            return false;
+        this._sessionId = uuidv4();
+        this._generation++;
+        this._recoveryAttempted = false;
+        this._recovering = false;
+        this._usingTabCapture = false;
+        this._language = detectSubtitleLanguage(primaryCues);
+        this._phoneticIndex = new SubtitlePhoneticIndex(primaryCues, this._language);
+        this._consensus = new UtteranceConsensusTracker(this._language);
+        this._asrState = this._language === 'ko' || this._language === 'en' ? 'checking' : 'fallback';
+        this._resetWindowState();
+        this._listening = true;
+
+        this._seekListener = () => this._handleSeek();
+        this._video.addEventListener('seeked', this._seekListener);
+
+        let attached = await this._attachVideoStream();
+        if (!attached) {
+            // Immediate recovery attempt (e.g. SecurityError on cross-origin <video> or Chrome tabCapture fallback)
+            attached = await this._attemptCaptureRecovery(this._generation);
         }
 
-        if (stream.getAudioTracks().length === 0) {
-            this._callbacks.onError('capture_blocked');
-            return false;
-        }
-
-        try {
-            // IMPORTANT: Use native hardware sampleRate (do NOT pass { sampleRate: 16000 })
-            // to avoid Firefox Bug #1725336 (NotSupportedError / sample-rate mismatch with MediaStream).
-            const audioContext = new AudioContext();
-            if (audioContext.state === 'suspended') {
-                await audioContext.resume().catch(() => undefined);
-            }
-
-            const sourceNode = audioContext.createMediaStreamSource(stream);
-            const processorNode = audioContext.createScriptProcessor(PROCESSOR_BUFFER_SIZE, 1, 1);
-            const muteGain = audioContext.createGain();
-            muteGain.gain.value = 0;
-
-            sourceNode.connect(processorNode);
-            processorNode.connect(muteGain);
-            muteGain.connect(audioContext.destination);
-
-            this._audioContext = audioContext;
-            this._sourceNode = sourceNode;
-            this._processorNode = processorNode;
-            this._muteGain = muteGain;
-            this._sessionId = uuidv4();
-            this._generation++;
-
-            this._language = detectSubtitleLanguage(primaryCues);
-            this._phoneticIndex = new SubtitlePhoneticIndex(primaryCues, this._language);
-            this._consensus = new UtteranceConsensusTracker(this._language);
-            this._asrState = this._language === 'ko' || this._language === 'en' ? 'checking' : 'fallback';
-            this._resetWindowState();
-            this._listening = true;
-
-            processorNode.onaudioprocess = (event: AudioProcessingEvent) => {
-                this._handleAudioProcess(event);
-            };
-            this._seekListener = () => this._handleSeek();
-            this._video.addEventListener('seeked', this._seekListener);
-            this._callbacks.onStateChange(true);
-
-            if (this._asrState === 'checking') {
-                void this._pollAsrModel(this._generation);
-            } else {
-                this._callbacks.onProgress?.({ kind: 'listening' });
-            }
-
-            return true;
-        } catch (error) {
-            asbError('subtitle/audio-sync', 'Failed to initialize Web Audio PCM capture:', error);
+        if (!attached || !this._listening) {
             this.stop({ notify: false });
             this._callbacks.onError('capture_blocked');
             return false;
         }
+
+        this._callbacks.onStateChange(true);
+
+        if (this._asrState === 'checking') {
+            void this._pollAsrModel(this._generation);
+        } else {
+            this._callbacks.onProgress?.({ kind: 'listening' });
+        }
+
+        return true;
     }
 
-    stop({ notify = true }: { notify?: boolean } = {}): void {
-        const wasListening = this._listening;
-        this._listening = false;
-        this._generation++;
-
-        if (this._modelPollTimer !== undefined) {
-            clearTimeout(this._modelPollTimer);
-            this._modelPollTimer = undefined;
-        }
-
-        const sessionId = this._sessionId;
-        this._sessionId = undefined;
-        if (sessionId !== undefined) {
-            try {
-                this._callbacks.disposeVadSession(sessionId);
-            } catch {
-                // ignore dispose errors during teardown
-            }
-        }
-
-        if (this._seekListener) {
-            this._video.removeEventListener('seeked', this._seekListener);
-            this._seekListener = undefined;
-        }
+    private _teardownAudioNodes(): void {
         if (this._processorNode) {
             this._processorNode.onaudioprocess = null;
             try {
@@ -371,7 +354,221 @@ export default class AudioSyncController {
             void this._audioContext.close().catch(() => undefined);
             this._audioContext = undefined;
         }
+    }
 
+    private async _attachVideoStream(): Promise<boolean> {
+        this._teardownAudioNodes();
+
+        let stream: MediaStream;
+        try {
+            stream = await this._callbacks.captureStream();
+        } catch (error) {
+            asbError('subtitle/audio-sync', 'Failed to capture video audio stream:', error);
+            return false;
+        }
+
+        if (stream.getAudioTracks().length === 0) {
+            return false;
+        }
+
+        try {
+            // IMPORTANT: Use native hardware sampleRate (do NOT pass { sampleRate: 16000 })
+            // to avoid Firefox Bug #1725336 (NotSupportedError / sample-rate mismatch with MediaStream).
+            const audioContext = new AudioContext();
+            if (audioContext.state === 'suspended') {
+                await audioContext.resume().catch(() => undefined);
+            }
+
+            const sourceNode = audioContext.createMediaStreamSource(stream);
+            const processorNode = audioContext.createScriptProcessor(PROCESSOR_BUFFER_SIZE, 1, 1);
+            const muteGain = audioContext.createGain();
+            muteGain.gain.value = 0;
+
+            sourceNode.connect(processorNode);
+            processorNode.connect(muteGain);
+            muteGain.connect(audioContext.destination);
+
+            this._audioContext = audioContext;
+            this._sourceNode = sourceNode;
+            this._processorNode = processorNode;
+            this._muteGain = muteGain;
+
+            processorNode.onaudioprocess = (event: AudioProcessingEvent) => {
+                this._handleAudioProcess(event);
+            };
+            return true;
+        } catch (error) {
+            asbError('subtitle/audio-sync', 'Failed to initialize Web Audio PCM capture:', error);
+            this._teardownAudioNodes();
+            return false;
+        }
+    }
+
+    private async _attemptCaptureRecovery(generation: number): Promise<boolean> {
+        if (this._recoveryAttempted || this._recovering || !this._listening || generation !== this._generation) {
+            return false;
+        }
+        this._recoveryAttempted = true;
+        this._recovering = true;
+
+        try {
+            // Strategy 1 (Firefox MV2): Tab-scoped webRequest CORS header injection + video.crossOrigin = 'anonymous'
+            if (
+                this._callbacks.enableMediaCors &&
+                isCrossOriginHttpMedia(this._video) &&
+                this._video.crossOrigin !== 'anonymous'
+            ) {
+                const enabled = await this._callbacks.enableMediaCors(window.location.origin).catch(() => false);
+                if (!this._listening || generation !== this._generation) return false;
+
+                if (enabled) {
+                    this._callbacks.onProgress?.({ kind: 'recovering_cors' });
+                    const reloaded = await this._reloadVideoWithCors();
+                    if (!this._listening || generation !== this._generation) return false;
+                    if (reloaded) {
+                        this._resetWindowState();
+                        const ok = await this._attachVideoStream();
+                        if (ok) {
+                            this._callbacks.onProgress?.({ kind: 'listening' });
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            // Strategy 2 (Chrome MV3): Fall back to chrome.tabCapture in offscreen document (bypasses CORS & DRM)
+            if (this._callbacks.startTabCapture && this._sessionId) {
+                this._teardownAudioNodes();
+                const started = await this._callbacks.startTabCapture(this._sessionId).catch(() => false);
+                if (!this._listening || generation !== this._generation) {
+                    if (started && this._sessionId) {
+                        this._callbacks.stopTabCapture?.(this._sessionId);
+                    }
+                    return false;
+                }
+                if (started) {
+                    this._usingTabCapture = true;
+                    this._resetWindowState();
+                    this._callbacks.onProgress?.({ kind: 'listening' });
+                    return true;
+                }
+            }
+
+            return false;
+        } finally {
+            this._recovering = false;
+        }
+    }
+
+    private _reloadVideoWithCors(): Promise<boolean> {
+        return new Promise((resolve) => {
+            const video = this._video;
+            const resumeTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+            const wasPlaying = !video.paused && !video.ended;
+            const prevCrossOrigin = video.crossOrigin;
+
+            this._teardownAudioNodes();
+            this._callbacks.resetCapturedStream?.();
+
+            let settled = false;
+            const finish = (ok: boolean) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeoutId);
+                video.removeEventListener('loadedmetadata', onLoaded);
+                video.removeEventListener('error', onError);
+                resolve(ok);
+            };
+
+            const restorePlayback = () => {
+                try {
+                    if (resumeTime > 0.5 && Number.isFinite(video.duration) && resumeTime < video.duration) {
+                        video.currentTime = resumeTime;
+                    }
+                } catch {
+                    // ignore seek errors
+                }
+                if (wasPlaying) {
+                    void video.play().catch(() => undefined);
+                }
+            };
+
+            const onLoaded = () => {
+                restorePlayback();
+                finish(true);
+            };
+
+            const onError = () => {
+                // Roll back cleanly so we never break video playback
+                video.crossOrigin = prevCrossOrigin;
+                try {
+                    video.load();
+                    const onRevert = () => {
+                        video.removeEventListener('loadedmetadata', onRevert);
+                        restorePlayback();
+                    };
+                    video.addEventListener('loadedmetadata', onRevert);
+                } catch {
+                    // ignore rollback errors
+                }
+                finish(false);
+            };
+
+            const timeoutId = setTimeout(onError, 6_000);
+            video.addEventListener('loadedmetadata', onLoaded);
+            video.addEventListener('error', onError);
+
+            try {
+                video.crossOrigin = 'anonymous';
+                video.load();
+            } catch {
+                onError();
+            }
+        });
+    }
+
+    /** Receives 16 kHz Int16 PCM batches from Chrome offscreen tabCapture fallback. */
+    onTabCapturePcmBatch(sessionId: string, pcmInt16Base64: string): void {
+        if (!this._listening || !this._usingTabCapture || this._sessionId !== sessionId) return;
+        const pcm16k = decodeBase64Int16ToFloat32(pcmInt16Base64);
+        this._ingest16kPcm(pcm16k);
+    }
+
+    stop({ notify = true }: { notify?: boolean } = {}): void {
+        const wasListening = this._listening;
+        this._listening = false;
+        this._generation++;
+
+        if (this._modelPollTimer !== undefined) {
+            clearTimeout(this._modelPollTimer);
+            this._modelPollTimer = undefined;
+        }
+
+        const sessionId = this._sessionId;
+        this._sessionId = undefined;
+        if (sessionId !== undefined) {
+            if (this._usingTabCapture) {
+                try {
+                    this._callbacks.stopTabCapture?.(sessionId);
+                } catch {
+                    // ignore stop errors
+                }
+            }
+            try {
+                this._callbacks.disposeVadSession(sessionId);
+            } catch {
+                // ignore dispose errors during teardown
+            }
+        }
+        this._usingTabCapture = false;
+        this._recovering = false;
+
+        if (this._seekListener) {
+            this._video.removeEventListener('seeked', this._seekListener);
+            this._seekListener = undefined;
+        }
+
+        this._teardownAudioNodes();
         this._phoneticIndex = undefined;
         this._consensus = undefined;
         this._resetWindowState();
@@ -415,7 +612,6 @@ export default class AudioSyncController {
             if (status.status === 'ready') {
                 this._asrState = 'ready';
                 this._callbacks.onProgress?.({ kind: 'listening' });
-                // If we already buffered speech while model loaded, probe immediately!
                 this._maybeTriggerBufferedProbe();
                 return;
             }
@@ -429,7 +625,6 @@ export default class AudioSyncController {
                 return;
             }
 
-            // Unsupported or failed download -> fall back gracefully to pure Silero VAD
             this._asrState = 'fallback';
             this._callbacks.onProgress?.({ kind: 'listening' });
         } catch (error) {
@@ -450,7 +645,7 @@ export default class AudioSyncController {
     }
 
     private _handleSeek(): void {
-        if (!this._listening || this._lastVideoMs === undefined) return;
+        if (!this._listening || this._recovering || this._lastVideoMs === undefined) return;
         const currentMs = this._video.currentTime * 1000;
         const delta = currentMs - this._lastVideoMs;
         if (delta < -2_000 || delta > SEEK_RESET_THRESHOLD_MS) {
@@ -464,7 +659,14 @@ export default class AudioSyncController {
     }
 
     private _handleAudioProcess(event: AudioProcessingEvent): void {
-        if (!this._listening || !this._audioContext) return;
+        if (!this._listening || this._recovering || !this._audioContext) return;
+        const rawChannel = event.inputBuffer.getChannelData(0);
+        const resampled = downsampleAntiAliased(rawChannel, this._audioContext.sampleRate, TARGET_SAMPLE_RATE);
+        this._ingest16kPcm(resampled);
+    }
+
+    private _ingest16kPcm(pcm16k: Float32Array): void {
+        if (!this._listening || this._recovering) return;
 
         if (this._video.paused || this._video.ended) {
             this._pcmTail = [];
@@ -474,6 +676,7 @@ export default class AudioSyncController {
         const nowVideoMs = this._video.currentTime * 1000;
         if (!Number.isFinite(nowVideoMs)) return;
 
+        let mediaDeltaMs = 0;
         if (this._lastVideoMs !== undefined) {
             const delta = nowVideoMs - this._lastVideoMs;
             if (delta < -2_000 || delta > SEEK_RESET_THRESHOLD_MS) {
@@ -482,35 +685,58 @@ export default class AudioSyncController {
                 if (this._asrState === 'checking' || this._asrState === 'downloading') {
                     void this._pollAsrModel(this._generation);
                 }
+            } else if (delta > 0) {
+                mediaDeltaMs = delta;
             }
         }
         this._lastVideoMs = nowVideoMs;
 
-        const rawChannel = event.inputBuffer.getChannelData(0);
-        const resampled = downsampleAntiAliased(rawChannel, this._audioContext.sampleRate, TARGET_SAMPLE_RATE);
+        // Ignore blocks while the video is stalled/buffering (currentTime not advancing)
+        if (mediaDeltaMs === 0 && this._frames.length > 0) {
+            return;
+        }
 
         let peakAbs = 0;
         let sumSq = 0;
-        for (let i = 0; i < resampled.length; i++) {
-            const v = resampled[i];
+        for (let i = 0; i < pcm16k.length; i++) {
+            const v = pcm16k[i];
             sumSq += v * v;
             const abs = Math.abs(v);
             if (abs > peakAbs) peakAbs = abs;
             this._pcmTail.push(v);
         }
 
-        const blockDurationMs = (resampled.length / TARGET_SAMPLE_RATE) * 1000;
         if (peakAbs >= DIGITAL_SILENCE_PEAK) {
             this._sawNonSilentAudio = true;
             this._silentDurationMs = 0;
-            const blockRms = Math.sqrt(sumSq / Math.max(1, resampled.length));
+            const blockRms = Math.sqrt(sumSq / Math.max(1, pcm16k.length));
             if (blockRms > 0.002) {
                 const alpha = blockRms > this._agcRms ? 0.15 : 0.008;
                 this._agcRms = this._agcRms * (1 - alpha) + blockRms * alpha;
             }
-        } else if (!this._sawNonSilentAudio) {
-            this._silentDurationMs += blockDurationMs;
-            if (this._silentDurationMs >= SILENT_CHECK_MS) {
+        } else if (!this._sawNonSilentAudio && mediaDeltaMs > 0) {
+            // Only count silence while video.currentTime is genuinely advancing (never during buffering stalls)
+            this._silentDurationMs += mediaDeltaMs;
+
+            const canTryRecovery =
+                !this._recoveryAttempted &&
+                (isCrossOriginHttpMedia(this._video) || Boolean(this._callbacks.startTabCapture));
+
+            if (canTryRecovery && this._silentDurationMs >= RECOVERY_SILENT_CHECK_MS) {
+                const gen = this._generation;
+                void this._attemptCaptureRecovery(gen).then((recovered) => {
+                    if (!recovered && this._listening && gen === this._generation) {
+                        // Recovery wasn't applicable/possible; continue until full silence timeout
+                        if (this._silentDurationMs >= SAME_ORIGIN_SILENT_CHECK_MS) {
+                            this.stop({ notify: true });
+                            this._callbacks.onError('silent_stream');
+                        }
+                    }
+                });
+                return;
+            }
+
+            if (this._silentDurationMs >= SAME_ORIGIN_SILENT_CHECK_MS) {
                 this.stop({ notify: true });
                 this._callbacks.onError('silent_stream');
                 return;
@@ -576,7 +802,7 @@ export default class AudioSyncController {
                 if (!this._listening || generation !== this._generation) return;
                 asbError('subtitle/audio-sync', 'VAD inference batch failed:', error);
                 this.stop({ notify: true });
-                this._callbacks.onError('capture_blocked');
+                this._callbacks.onError('vad_error');
             })
             .finally(() => {
                 this._pendingVadBatches = Math.max(0, this._pendingVadBatches - 1);
@@ -612,8 +838,6 @@ export default class AudioSyncController {
         this._activePlaybackMs += count * FRAME_MS;
         this._msSinceLastUtterance += count * FRAME_MS;
 
-        // Failsafe probe: if ASR is ready and Silero hasn't cut an utterance in 7.5 s of audible playback,
-        // send the last 4.5 s anyway so quiet / BGM-heavy speech still gets transcribed.
         if (
             this._asrState === 'ready' &&
             this._sawNonSilentAudio &&
@@ -624,7 +848,6 @@ export default class AudioSyncController {
             this._dispatchUtterance(this._audioRing.slice(-FORCED_PROBE_FRAMES));
         }
 
-        // Run fallback Silero-only correlator when ASR is unavailable, OR enforce hard timeout
         if (this._activePlaybackMs - this._lastEvalAtMs >= EVAL_INTERVAL_MS) {
             this._lastEvalAtMs = this._activePlaybackMs;
             if (this._asrState === 'fallback') {
@@ -655,7 +878,6 @@ export default class AudioSyncController {
             this._trailingSilenceFrames = 0;
         }
 
-        // Clean pause after enough speech
         if (this._trailingSilenceFrames >= UTTERANCE_END_SILENCE_FRAMES) {
             const clip = this._utteranceFrames.slice(0, Math.max(0, this._utteranceFrames.length - 6));
             this._inUtterance = false;
@@ -669,7 +891,6 @@ export default class AudioSyncController {
             return;
         }
 
-        // Dense non-stop dialogue with no pauses: split at lowest probability dip inside [3.8 s, 5.5 s]
         if (this._utteranceFrames.length >= UTTERANCE_MAX_FRAMES) {
             let cutIdx = this._utteranceFrames.length;
             let minProb = Number.POSITIVE_INFINITY;

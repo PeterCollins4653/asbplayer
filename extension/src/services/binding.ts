@@ -54,7 +54,13 @@ import type {
     AsrPrepareModelMessage,
     AsrTranscribeUtteranceMessage,
     AsrTranscribeUtteranceResponse,
+    AudioSyncTabPcmBatchMessage,
+    EnableMediaCorsMessage,
+    EnableMediaCorsResponse,
     FetchDetectedSubtitleTrackCuesMessage,
+    StartAudioSyncTabCaptureMessage,
+    StartAudioSyncTabCaptureResponse,
+    StopAudioSyncTabCaptureMessage,
     RestoreTrackTimingsToVideoMessage,
     SubtitleSyncOverlayMode,
     SubtitleSyncSource,
@@ -325,6 +331,8 @@ export default class Binding {
     // In the case of firefox, we need to avoid capturing the audio stream more than once,
     // so we keep a reference to the first one we capture here.
     private audioStream?: MediaStream;
+    private _rawAudioStream?: MediaStream;
+    private _capturedVideoSrc?: string;
     private audioContext?: AudioContext;
     private audioVolumeChangeListener?: () => void;
     private currentAudioRecordingRequestId?: string;
@@ -359,7 +367,43 @@ export default class Binding {
         this.mobileGestureController = new MobileGestureController(this);
         this.bulkExportController = new BulkExportController(this);
         this._audioSyncController = new AudioSyncController(video, {
-            captureStream: () => this._captureStream(),
+            captureStream: () => this._captureAudioSyncStream(),
+            resetCapturedStream: () => this._resetCapturedAudioStream(),
+            enableMediaCors: async (pageOrigin) => {
+                const corsCommand: VideoToExtensionCommand<EnableMediaCorsMessage> = {
+                    sender: 'asbplayer-video',
+                    message: {
+                        command: 'enable-media-cors',
+                        pageOrigin,
+                    },
+                    src: this._registeredVideoSrc,
+                };
+                const res = await request<EnableMediaCorsResponse>(corsCommand, { timeoutMs: 10_000 });
+                return res.enabled;
+            },
+            startTabCapture: async (sessionId) => {
+                const startCommand: VideoToExtensionCommand<StartAudioSyncTabCaptureMessage> = {
+                    sender: 'asbplayer-video',
+                    message: {
+                        command: 'start-audio-sync-tab-capture',
+                        sessionId,
+                    },
+                    src: this._registeredVideoSrc,
+                };
+                const res = await request<StartAudioSyncTabCaptureResponse>(startCommand, { timeoutMs: 15_000 });
+                return res.started;
+            },
+            stopTabCapture: (sessionId) => {
+                const stopCommand: VideoToExtensionCommand<StopAudioSyncTabCaptureMessage> = {
+                    sender: 'asbplayer-video',
+                    message: {
+                        command: 'stop-audio-sync-tab-capture',
+                        sessionId,
+                    },
+                    src: this._registeredVideoSrc,
+                };
+                send(stopCommand);
+            },
             getPrimaryCues: (track) =>
                 this.subtitleController.subtitles
                     .filter((s) => s.track === track)
@@ -442,6 +486,11 @@ export default class Binding {
                             autoHideDuration: 3500,
                         });
                     }
+                } else if (progress.kind === 'recovering_cors') {
+                    this.subtitleController.notification({
+                        text: i18n.t('subtitleSync.audioCorsRecovering'),
+                        autoHideDuration: 3500,
+                    });
                 } else if (progress.kind === 'listening' && this._lastAudioDownloadToastPct >= 0) {
                     this._lastAudioDownloadToastPct = -1;
                     this.subtitleController.notification({
@@ -473,11 +522,15 @@ export default class Binding {
                 this._lastAudioDownloadToastPct = -1;
                 this._lastAudioConfirmSnippet = '';
                 const locKey =
-                    reason === 'capture_blocked' || reason === 'silent_stream'
+                    reason === 'capture_blocked'
                         ? 'subtitleSync.audioCaptureError'
-                        : reason === 'timeout'
-                          ? 'subtitleSync.audioTimeout'
-                          : 'subtitleSync.audioLowConfidence';
+                        : reason === 'silent_stream'
+                          ? 'subtitleSync.audioSilentError'
+                          : reason === 'vad_error'
+                            ? 'subtitleSync.audioVadError'
+                            : reason === 'timeout'
+                              ? 'subtitleSync.audioTimeout'
+                              : 'subtitleSync.audioLowConfidence';
                 this.subtitleController.notification({
                     text: i18n.t(locKey),
                     autoHideDuration: 4500,
@@ -1282,6 +1335,11 @@ export default class Binding {
                         void this.toggleAudioSync(toggleMessage.track);
                         break;
                     }
+                    case 'audio-sync-tab-pcm-batch': {
+                        const pcmMessage = request.message as AudioSyncTabPcmBatchMessage;
+                        this._audioSyncController.onTabCapturePcmBatch(pcmMessage.sessionId, pcmMessage.pcmInt16Base64);
+                        break;
+                    }
                     case 'request-subtitle-sync-status': {
                         sendResponse(this.getSyncStatus());
                         break;
@@ -1820,13 +1878,7 @@ export default class Binding {
             this.heartbeatInterval = undefined;
         }
 
-        if (this.audioVolumeChangeListener) {
-            this.video.removeEventListener('volumechange', this.audioVolumeChangeListener);
-            this.audioVolumeChangeListener = undefined;
-        }
-
-        void this.audioContext?.close();
-        this.audioContext = undefined;
+        this._resetCapturedAudioStream();
 
         if (this.listener) {
             browser.runtime.onMessage.removeListener(this.listener);
@@ -2849,11 +2901,36 @@ export default class Binding {
         send(command);
     }
 
+    private _resetCapturedAudioStream(): void {
+        if (this.audioVolumeChangeListener) {
+            this.video.removeEventListener('volumechange', this.audioVolumeChangeListener);
+            this.audioVolumeChangeListener = undefined;
+        }
+        if (this.audioContext) {
+            void this.audioContext.close().catch(() => undefined);
+            this.audioContext = undefined;
+        }
+        this.audioStream = undefined;
+        this._rawAudioStream = undefined;
+        this._capturedVideoSrc = undefined;
+    }
+
+    private async _captureAudioSyncStream(): Promise<MediaStream> {
+        const stream = await this._captureStream();
+        // Prefer the raw unmuted upstream capture stream when available so low/muted player volume
+        // or a suspended intermediate volume-gain AudioContext never starves audio sync.
+        if (this._rawAudioStream && this._rawAudioStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+            return this._rawAudioStream;
+        }
+        return stream;
+    }
+
     private _captureStream(): Promise<MediaStream> {
         return new Promise((resolve, reject) => {
             const existingStream = this._existingActiveAudioStream();
 
             if (existingStream !== undefined) {
+                void this.audioContext?.resume().catch(() => undefined);
                 resolve(existingStream);
                 return;
             }
@@ -2894,6 +2971,7 @@ export default class Binding {
                     // mozCaptureStreamUntilEnded diverts audio away from speakers,
                     // so route it back via AudioContext to keep audio audible
                     const audioContext = new AudioContext();
+                    void audioContext.resume().catch(() => undefined);
                     const source = audioContext.createMediaStreamSource(audioStream);
                     source.connect(audioContext.destination);
                     this.audioContext = audioContext;
@@ -2901,6 +2979,7 @@ export default class Binding {
                     // captureStream() captures at raw volume, independent of video.volume.
                     // Apply video.volume via a GainNode so the recording level matches what the user hears.
                     const audioContext = new AudioContext();
+                    void audioContext.resume().catch(() => undefined);
                     const source = audioContext.createMediaStreamSource(audioStream);
                     const gainNode = audioContext.createGain();
                     gainNode.gain.value = this.video.muted ? 0 : this.video.volume;
@@ -2917,6 +2996,8 @@ export default class Binding {
                     recordingStream = destination.stream;
                 }
 
+                this._rawAudioStream = audioStream;
+                this._capturedVideoSrc = this.video.currentSrc || this.video.src;
                 this.audioStream = recordingStream;
                 resolve(recordingStream);
             } catch (e) {
@@ -2930,7 +3011,18 @@ export default class Binding {
             return undefined;
         }
 
-        return this.audioStream.active ? this.audioStream : undefined;
+        const currentSrc = this.video.currentSrc || this.video.src;
+        const srcMatches = this._capturedVideoSrc === undefined || this._capturedVideoSrc === currentSrc;
+        const rawLive =
+            this._rawAudioStream === undefined ||
+            this._rawAudioStream.getAudioTracks().some((t) => t.readyState === 'live');
+
+        if (!this.audioStream.active || !srcMatches || !rawLive) {
+            this._resetCapturedAudioStream();
+            return undefined;
+        }
+
+        return this.audioStream;
     }
 
     // Has the tab-capture stream opened (in the offscreen document) right now, before the mining seek, instead of

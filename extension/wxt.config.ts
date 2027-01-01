@@ -259,7 +259,7 @@ export default defineConfig({
         }
 
         if (browser === 'firefox') {
-            permissions = [...permissions, 'contextMenus'];
+            permissions = [...permissions, 'contextMenus', 'webRequest', 'webRequestBlocking'];
 
             commands = {
                 _execute_sidebar_action: {

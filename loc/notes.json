@@ -855,7 +855,10 @@
         "subtitleSync.statusSubtitle": "Status banner in the Side Panel sync dialog showing active reference subtitle sync.",
         "subtitleSync.statusAudio": "Status banner in the Side Panel sync dialog showing active video audio sync.",
         "subtitleSync.audioDownloadingModel": "Progress toast shown during the one-time download of the local speech recognition model for audio sync.",
-        "subtitleSync.audioConfirmingSpeech": "Progress toast shown when audio sync has heard a line of dialogue and is confirming the match."
+        "subtitleSync.audioConfirmingSpeech": "Progress toast shown when audio sync has heard a line of dialogue and is confirming the match.",
+        "subtitleSync.audioSilentError": "Warning toast when audio sync receives only silence during active video playback.",
+        "subtitleSync.audioVadError": "Error toast when the local VAD inference engine encounters an error.",
+        "subtitleSync.audioCorsRecovering": "Progress toast shown when Firefox automatically unblocks a cross-origin video stream for audio sync."
     },
     "extension": {
         "extensionDescription.message": "Description displayed for extension in browser's extension manager.",

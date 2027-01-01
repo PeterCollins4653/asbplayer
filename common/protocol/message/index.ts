@@ -771,6 +771,38 @@ export interface AsrTranscribeUtteranceResponse {
     readonly text: string;
 }
 
+export interface EnableMediaCorsMessage extends Message {
+    readonly command: 'enable-media-cors';
+    readonly pageOrigin: string;
+}
+
+export interface EnableMediaCorsResponse {
+    readonly enabled: boolean;
+}
+
+export interface StartAudioSyncTabCaptureMessage extends Message {
+    readonly command: 'start-audio-sync-tab-capture';
+    readonly sessionId: string;
+    readonly streamId?: string;
+}
+
+export interface StartAudioSyncTabCaptureResponse {
+    readonly started: boolean;
+    readonly error?: string;
+}
+
+export interface StopAudioSyncTabCaptureMessage extends Message {
+    readonly command: 'stop-audio-sync-tab-capture';
+    readonly sessionId: string;
+}
+
+export interface AudioSyncTabPcmBatchMessage extends Message {
+    readonly command: 'audio-sync-tab-pcm-batch';
+    readonly sessionId: string;
+    readonly pcmInt16Base64: string;
+    readonly durationMs: number;
+}
+
 export interface VideoDataUiBridgeOpenFileMessage extends Message {
     readonly command: 'openFile';
     readonly subtitles: SerializedSubtitleFile[];
